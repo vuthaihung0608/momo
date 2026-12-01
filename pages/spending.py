@@ -1,156 +1,1564 @@
-"""Screen 2 – Spending Insights (Dual Theme, VI/EN, Overlap-Proof Donut, Micro-Spending & ML Eval)."""
+"""Screen 2 – CapyGo Expense Analytics (Matched to Target Visual Design: Donut+Table, Two-Tone MoM Bars, Status Pill Banner & 3-Card Bottom Row)."""
 
 from __future__ import annotations
 
 import html
+from typing import Any
+
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
+from src.data_processing import is_dev_mode
 from ui.components import (
-    render_ai_banner,
-    render_alert_item,
     render_kpi_card,
     render_section_header,
 )
-from ui.i18n import cat_label, fmt_month_label, t
+from ui.i18n import cat_label, fmt_month_label, habit_label, t
+from ui.icons import icon_svg
+from ui.layout import open_quick_capture_modal
 from ui.service_adapter import (
     analyze_spending,
     delete_fixed_expense,
     filter_by_month,
+    get_ignored_anomalies,
     get_ml_evaluation,
     insert_fixed_expense,
     load_fixed_expenses,
+    set_ignored_anomalies,
+    update_fixed_expense,
+    update_transaction_category,
 )
 from ui.theme import (
     EXPENSE_CATEGORIES,
     apply_plotly_theme,
+    apply_vnd_axis,
     build_clean_donut_figure,
+    category_color,
+    format_date,
     format_vnd,
-    get_category_color,
+    format_year_month_short,
     get_palette,
 )
+
+
+# ---------------------------------------------------------------------------
+# Scoped CSS strictly prefixed `.cg-sp-*` (zero bleed to other pages)
+# ---------------------------------------------------------------------------
+def _inject_spending_scoped_css(theme_mode: str) -> None:
+    p = get_palette(theme_mode)
+    is_dark = str(theme_mode).lower() == "dark"
+    card_shadow = (
+        "0 6px 20px -6px rgba(0, 0, 0, 0.48)"
+        if is_dark
+        else "0 1px 3px rgba(15, 23, 42, 0.04), 0 6px 16px -6px rgba(194, 24, 91, 0.04)"
+    )
+    row_hover_bg = "rgba(244, 114, 182, 0.08)" if is_dark else "#FDF8FB"
+    active_row_bg = "rgba(244, 114, 182, 0.16)" if is_dark else "#FDF2F8"
+
+    anom_outer_bg = "#231222" if is_dark else "#FFF5F8"
+    anom_outer_border = "#831843" if is_dark else "#FBCFE8"
+    anom_inner_bg = "#171226" if is_dark else "#FFFFFF"
+    anom_inner_border = "#3B2248" if is_dark else "#F3E4EC"
+
+    pink_soft_bg = "rgba(236, 72, 153, 0.16)" if is_dark else "#FFF1F6"
+    pink_soft_hover = "rgba(236, 72, 153, 0.26)" if is_dark else "#FCE7F3"
+    pink_soft_border = "rgba(244, 114, 182, 0.45)" if is_dark else "#F9A8D4"
+    pink_soft_ink = "#F9A8D4" if is_dark else "#C2185B"
+
+    seg_track_bg = "#1D162E" if is_dark else "#F8F6FA"
+    seg_active_bg = "rgba(236, 72, 153, 0.22)" if is_dark else "#FFF1F6"
+    seg_active_border = "#F472B6" if is_dark else "#F472B6"
+    seg_active_ink = "#F9A8D4" if is_dark else "#C2185B"
+
+    st.markdown(
+        f"""
+        <style>
+        .cg-sp-head {{
+            display: flex;
+            align-items: baseline;
+            justify-content: space-between;
+            flex-wrap: wrap;
+            gap: 4px 14px;
+            margin-bottom: 12px;
+        }}
+        /* Hide structural CSS target markers cleanly */
+        div[data-testid="stElementContainer"]:has(.cg-sp-marker) {{
+            display: none !important;
+            margin: 0 !important;
+            height: 0 !important;
+        }}
+
+        /* 1. Spending Status Banner (2-line left + right status pill) */
+        .cg-sp-status-banner {{
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 14px;
+            padding: 10px 16px;
+            border-radius: 13px;
+            border: 1px solid {p['border']};
+            margin: 12px 0 16px 0;
+            box-shadow: {card_shadow};
+        }}
+        .cg-sp-status-stable {{
+            background: {'#072E24' if is_dark else '#ECFDF5'};
+            border-color: {'#059669' if is_dark else '#86EFAC'};
+        }}
+        .cg-sp-status-warn {{
+            background: {p['warning_soft']};
+            border-color: {p['warning_border']};
+        }}
+        .cg-sp-status-danger {{
+            background: {p['danger_soft']};
+            border-color: {p['danger_border']};
+        }}
+        .cg-sp-status-left {{
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            min-width: 0;
+            flex: 1;
+        }}
+        .cg-sp-status-circle {{
+            width: 28px;
+            height: 28px;
+            border-radius: 50%;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            flex-shrink: 0;
+        }}
+        .cg-sp-status-lines {{
+            min-width: 0;
+            display: flex;
+            flex-direction: column;
+            gap: 1px;
+        }}
+        .cg-sp-status-title {{
+            font-size: 0.88rem;
+            font-weight: 700;
+            line-height: 1.3;
+        }}
+        .cg-sp-status-body {{
+            font-size: 0.8rem;
+            color: {p['ink_secondary']};
+            line-height: 1.35;
+        }}
+        .cg-sp-status-pill {{
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+            padding: 4px 12px;
+            border-radius: 999px;
+            font-size: 0.76rem;
+            font-weight: 700;
+            white-space: nowrap;
+            flex-shrink: 0;
+        }}
+        .cg-sp-pill-pos {{
+            background: {'rgba(16, 185, 129, 0.18)' if is_dark else '#D1FAE5'};
+            border: 1px solid {'#10B981' if is_dark else '#6EE7B7'};
+            color: {'#34D399' if is_dark else '#047857'};
+        }}
+        .cg-sp-pill-warn {{
+            background: {'rgba(245, 158, 11, 0.18)' if is_dark else '#FEF3C7'};
+            border: 1px solid {'#F59E0B' if is_dark else '#FCD34D'};
+            color: {'#FBBF24' if is_dark else '#B45309'};
+        }}
+        .cg-sp-pill-danger {{
+            background: {'rgba(239, 68, 68, 0.18)' if is_dark else '#FEE2E2'};
+            border: 1px solid {'#EF4444' if is_dark else '#FCA5A5'};
+            color: {'#F87171' if is_dark else '#B91C1C'};
+        }}
+
+        /* 2. Category Table & Pink-Active Trend Switcher */
+        .cg-sp-cat-dot {{
+            display: inline-block;
+            width: 8.5px;
+            height: 8.5px;
+            border-radius: 50%;
+            margin-right: 8px;
+            vertical-align: middle;
+            flex-shrink: 0;
+        }}
+        .cg-sp-table-wrap {{
+            width: 100%;
+            overflow-x: auto;
+            overflow-y: auto;
+            max-height: 235px;
+            border-top: 1px solid {p['border']};
+            background: transparent;
+            margin-top: 4px;
+        }}
+        .cg-sp-table {{
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 0.82rem;
+        }}
+        .cg-sp-table thead th {{
+            position: sticky;
+            top: 0;
+            z-index: 1;
+            background: {p['surface']};
+            color: {p['muted']};
+            font-size: 0.69rem;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 0.04em;
+            padding: 8px 10px;
+            border-bottom: 1px solid {p['border']};
+            text-align: left;
+            white-space: nowrap;
+        }}
+        .cg-sp-table tbody td {{
+            padding: 8.5px 10px;
+            border-bottom: 1px solid {p['border']};
+            color: {p['ink']};
+            transition: background-color 140ms ease;
+        }}
+        .cg-sp-table tbody tr:last-child td {{
+            border-bottom: none;
+        }}
+        .cg-sp-table tbody tr:hover td {{
+            background: {row_hover_bg};
+        }}
+        .cg-sp-table tbody tr.cg-sp-row-active td {{
+            background: {active_row_bg};
+            font-weight: 600;
+        }}
+
+        /* Pink-bordered Segmented Control inside Trend Card (React Aria `role="radiogroup"` + `stButtonGroup`) */
+        div[role="radiogroup"][aria-label="sp_trend_mode"],
+        div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .cg-sp-trend-card-marker) div[data-testid="stButtonGroup"] {{
+            background: {seg_track_bg} !important;
+            padding: 3px !important;
+            border-radius: 999px !important;
+            border: 1px solid {p['border']} !important;
+            width: fit-content !important;
+            gap: 2px !important;
+        }}
+        div[role="radiogroup"][aria-label="sp_trend_mode"] button[role="radio"]:not([aria-checked="true"]):not([data-selected="true"]),
+        div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .cg-sp-trend-card-marker) div[data-testid="stButtonGroup"] button[data-testid="stBaseButton-segmented_control"] {{
+            border-radius: 999px !important;
+            font-size: 0.78rem !important;
+            padding: 4px 14px !important;
+            min-height: 30px !important;
+            border: 1px solid transparent !important;
+            background: transparent !important;
+            background-color: transparent !important;
+            color: {p['ink_secondary']} !important;
+        }}
+        div[role="radiogroup"][aria-label="sp_trend_mode"] button[role="radio"]:not([aria-checked="true"]):not([data-selected="true"]) *,
+        div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .cg-sp-trend-card-marker) div[data-testid="stButtonGroup"] button[data-testid="stBaseButton-segmented_control"] * {{
+            color: {p['ink_secondary']} !important;
+            font-weight: 500 !important;
+        }}
+        div[role="radiogroup"][aria-label="sp_trend_mode"] button[role="radio"][aria-checked="true"],
+        div[role="radiogroup"][aria-label="sp_trend_mode"] button[data-selected="true"],
+        div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .cg-sp-trend-card-marker) div[data-testid="stButtonGroup"] button[data-testid="stBaseButton-segmented_controlActive"],
+        div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .cg-sp-trend-card-marker) div[data-testid="stButtonGroup"] button[aria-checked="true"] {{
+            background: {seg_active_bg} !important;
+            background-color: {seg_active_bg} !important;
+            border: 1.5px solid {seg_active_border} !important;
+            color: {seg_active_ink} !important;
+            font-weight: 700 !important;
+            font-size: 0.78rem !important;
+            padding: 4px 14px !important;
+            min-height: 30px !important;
+            border-radius: 999px !important;
+            box-shadow: 0 1px 2px rgba(194, 24, 91, 0.08) !important;
+        }}
+        div[role="radiogroup"][aria-label="sp_trend_mode"] button[role="radio"][aria-checked="true"] *,
+        div[role="radiogroup"][aria-label="sp_trend_mode"] button[data-selected="true"] *,
+        div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .cg-sp-trend-card-marker) div[data-testid="stButtonGroup"] button[data-testid="stBaseButton-segmented_controlActive"] *,
+        div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .cg-sp-trend-card-marker) div[data-testid="stButtonGroup"] button[aria-checked="true"] * {{
+            color: {seg_active_ink} !important;
+            font-weight: 700 !important;
+        }}
+
+        /* 3. Bottom Row: 3 Harmonized Cards (Blush Col 1 + Compact Col 2 & Col 3) */
+        div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .cg-sp-anom-outer-marker),
+        div[data-testid="stVerticalBlockBorderWrapper"]:has(.cg-sp-anom-outer-marker) {{
+            background: {anom_outer_bg} !important;
+            border: 1px solid {anom_outer_border} !important;
+            border-radius: 16px !important;
+            padding: 13px 14px !important;
+        }}
+        div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .cg-sp-anom-row-marker),
+        div[data-testid="stVerticalBlockBorderWrapper"]:has(.cg-sp-anom-row-marker) {{
+            background: {anom_inner_bg} !important;
+            border: 1px solid {anom_inner_border} !important;
+            border-radius: 12px !important;
+            padding: 8px 10px !important;
+            box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03) !important;
+        }}
+        div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .cg-sp-anom-row-marker) div[data-testid="stHorizontalBlock"] {{
+            gap: 8px !important;
+        }}
+        div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .cg-sp-anom-row-marker) button,
+        div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .cg-sp-anom-row-marker) div[data-testid="stPopover"] button {{
+            min-height: 32px !important;
+            padding: 0.16rem 0.36rem !important;
+            font-size: 0.73rem !important;
+            border-radius: 8px !important;
+            white-space: nowrap !important;
+            gap: 3px !important;
+        }}
+        div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .cg-sp-anom-row-marker) button p {{
+            font-size: 0.73rem !important;
+            white-space: nowrap !important;
+        }}
+        .cg-sp-anom-inline {{
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            width: 100%;
+        }}
+        .cg-sp-anom-icon-box {{
+            width: 28px;
+            height: 28px;
+            border-radius: 8px;
+            background: {pink_soft_bg};
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            flex-shrink: 0;
+        }}
+
+        /* Compact Summary Cards (Col 2 Micro & Col 3 Fixed) */
+        div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .cg-sp-compact-card-marker),
+        div[data-testid="stVerticalBlockBorderWrapper"]:has(.cg-sp-compact-card-marker) {{
+            border-radius: 16px !important;
+            min-height: 146px !important;
+            padding: 13px 13px !important;
+        }}
+        div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .cg-sp-compact-card-marker) div[data-testid="stHorizontalBlock"] {{
+            gap: 6px !important;
+        }}
+        .cg-sp-big-num {{
+            font-size: clamp(1.10rem, 1.22vw, 1.34rem);
+            font-weight: 700;
+            color: {p['ink']};
+            line-height: 1.2;
+            letter-spacing: -0.02em;
+            font-variant-numeric: tabular-nums;
+            white-space: nowrap;
+            margin-top: 6px;
+        }}
+        .cg-sp-sub-meta {{
+            font-size: 0.72rem;
+            color: {p['muted']};
+            margin-top: 4px;
+            line-height: 1.35;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }}
+
+        /* Circular Blush-Pink Chevron Toggle Button (Col 2 — scoped strictly to immediate next sibling widget!) */
+        div[data-testid="stElementContainer"]:has(.cg-sp-chevron-marker) + div[data-testid="stElementContainer"] button {{
+            width: 34px !important;
+            height: 34px !important;
+            min-width: 34px !important;
+            min-height: 34px !important;
+            max-width: 34px !important;
+            padding: 0 !important;
+            border-radius: 50% !important;
+            background: {pink_soft_bg} !important;
+            border: 1px solid {pink_soft_border} !important;
+            color: {pink_soft_ink} !important;
+            box-shadow: none !important;
+            display: inline-flex !important;
+            align-items: center !important;
+            justify-content: center !important;
+        }}
+        div[data-testid="stElementContainer"]:has(.cg-sp-chevron-marker) + div[data-testid="stElementContainer"] button:hover {{
+            background: {pink_soft_hover} !important;
+        }}
+        div[data-testid="stElementContainer"]:has(.cg-sp-chevron-marker) + div[data-testid="stElementContainer"] button * {{
+            color: {pink_soft_ink} !important;
+            fill: {pink_soft_ink} !important;
+        }}
+        div[data-testid="stElementContainer"]:has(.cg-sp-chevron-marker) + div[data-testid="stElementContainer"] div[data-testid="stButton"] {{
+            display: flex !important;
+            justify-content: flex-end !important;
+        }}
+
+        /* Soft Blush-Pink Pill CTA Button `+ Thêm khoản chi cố định` (Col 3 — strictly next sibling, zero bleed!) */
+        main div[data-testid="stElementContainer"]:has(.cg-sp-pink-pill-marker) + div[data-testid="stElementContainer"] button,
+        main div[data-testid="stElementContainer"]:has(.cg-sp-pink-pill-marker) + div[data-testid="stElementContainer"] div[data-testid="stPopover"] button {{
+            border-radius: 999px !important;
+            background: {pink_soft_bg} !important;
+            background-color: {pink_soft_bg} !important;
+            border: 1px solid {pink_soft_border} !important;
+            color: {pink_soft_ink} !important;
+            font-size: 0.69rem !important;
+            font-weight: 700 !important;
+            padding: 0.22rem 0.42rem !important;
+            min-height: 32px !important;
+            width: 100% !important;
+            box-shadow: none !important;
+            white-space: nowrap !important;
+            gap: 2px !important;
+        }}
+        main div[data-testid="stElementContainer"]:has(.cg-sp-pink-pill-marker) + div[data-testid="stElementContainer"] button:hover,
+        main div[data-testid="stElementContainer"]:has(.cg-sp-pink-pill-marker) + div[data-testid="stElementContainer"] div[data-testid="stPopover"] button:hover {{
+            background: {pink_soft_hover} !important;
+            background-color: {pink_soft_hover} !important;
+            border-color: {pink_soft_border} !important;
+        }}
+        main div[data-testid="stElementContainer"]:has(.cg-sp-pink-pill-marker) + div[data-testid="stElementContainer"] button *,
+        main div[data-testid="stElementContainer"]:has(.cg-sp-pink-pill-marker) + div[data-testid="stElementContainer"] div[data-testid="stPopover"] button * {{
+            color: {pink_soft_ink} !important;
+            fill: {pink_soft_ink} !important;
+            font-size: 0.69rem !important;
+            font-weight: 700 !important;
+            white-space: nowrap !important;
+            overflow: visible !important;
+            text-overflow: clip !important;
+        }}
+        main div[data-testid="stElementContainer"]:has(.cg-sp-pink-pill-marker) + div[data-testid="stElementContainer"] div[data-testid="stPopover"] button svg {{
+            display: none !important;
+        }}
+        /* Compact 29px Edit/Delete icon buttons on Col 3 Fixed Expense items (strictly next sibling!) */
+        main div[data-testid="stElementContainer"]:has(.cg-sp-mini-act-marker) + div[data-testid="stElementContainer"] button {{
+            width: 29px !important;
+            height: 29px !important;
+            min-width: 29px !important;
+            min-height: 29px !important;
+            max-width: 29px !important;
+            padding: 0 !important;
+            border-radius: 8px !important;
+            display: inline-flex !important;
+            align-items: center !important;
+            justify-content: center !important;
+        }}
+        main div[data-testid="stElementContainer"]:has(.cg-sp-mini-act-marker) + div[data-testid="stElementContainer"] div[data-testid="stPopover"] button svg {{
+            display: none !important;
+        }}
+
+        .cg-sp-empty-box {{
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            text-align: center;
+            min-height: 245px;
+            padding: 22px 18px;
+            border-radius: 12px;
+            border: 1px dashed {p['border_strong']};
+            background: {p['surface_alt']};
+            margin-top: 8px;
+        }}
+        .cg-sp-empty-compact {{
+            min-height: 76px;
+            padding: 12px 14px;
+            margin-top: 4px;
+        }}
+        .cg-sp-empty-icon {{
+            width: 38px;
+            height: 38px;
+            border-radius: 11px;
+            background: {p['primary_soft']};
+            border: 1px solid {p['primary_border']};
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            margin-bottom: 8px;
+        }}
+        .cg-sp-empty-title {{
+            font-size: 0.88rem;
+            font-weight: 700;
+            color: {p['ink']};
+            margin-bottom: 3px;
+        }}
+        .cg-sp-empty-sub {{
+            font-size: 0.79rem;
+            color: {p['muted']};
+            max-width: 380px;
+            line-height: 1.45;
+        }}
+        .cg-sp-habit-strip {{
+            display: flex;
+            flex-wrap: wrap;
+            gap: 5px;
+            margin: 8px 0;
+        }}
+        .cg-sp-habit-pill {{
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+            padding: 3px 9px;
+            border-radius: 999px;
+            font-size: 0.73rem;
+            font-weight: 500;
+            background: {p['surface_alt']};
+            border: 1px solid {p['border']};
+            color: {p['ink_secondary']};
+        }}
+        .cg-sp-fixed-item {{
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            padding: 8px 10px;
+            border-radius: 10px;
+            border: 1px solid {p['border']};
+            background: {p['surface_alt']};
+        }}
+        button:focus-visible, [role="button"]:focus-visible, summary:focus-visible {{
+            outline: 2px solid {p['primary']} !important;
+            outline-offset: 2px !important;
+        }}
+        @media (max-width: 960px) {{
+            div[data-testid="stHorizontalBlock"] > div[data-testid="stColumn"] {{
+                min-width: 100% !important;
+            }}
+            .cg-sp-anom-inline {{
+                flex-wrap: wrap;
+            }}
+        }}
+        @media (max-width: 640px) {{
+            .cg-sp-status-banner {{
+                flex-wrap: wrap;
+            }}
+            button[kind="secondary"], button[kind="primary"] {{
+                min-height: 38px !important;
+            }}
+        }}
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Pure Data Helpers (Zero mutation of `src/analysis.py` formulas)
+# ---------------------------------------------------------------------------
+def compute_active_category_breakdown(breakdown: pd.DataFrame) -> pd.DataFrame:
+    """Return only categories that actually incurred positive expense (> 0 VND) in the active period."""
+    if breakdown is None or breakdown.empty:
+        return pd.DataFrame(columns=["category", "amount", "tx_count", "share_pct", "prev_amount", "change_pct"])
+    active = breakdown.loc[pd.to_numeric(breakdown["amount"], errors="coerce").fillna(0.0) > 0].copy()
+    return active.sort_values("amount", ascending=False).reset_index(drop=True)
+
+
+def attach_anomaly_identities(anomalies_df: pd.DataFrame, cur_exp_df: pd.DataFrame) -> list[dict[str, Any]]:
+    """Pair each detected anomaly row with its exact SQLite `tx_id` (when available) and stable ignore key."""
+    if anomalies_df is None or anomalies_df.empty:
+        return []
+
+    used_ids: set[int] = set()
+    has_id = cur_exp_df is not None and not cur_exp_df.empty and "id" in cur_exp_df.columns
+    exp_pool = cur_exp_df.copy() if (cur_exp_df is not None and not cur_exp_df.empty) else pd.DataFrame()
+    if not exp_pool.empty:
+        exp_pool["_date_iso"] = pd.to_datetime(exp_pool["date"], errors="coerce").dt.strftime("%Y-%m-%d")
+        exp_pool["_amt_int"] = pd.to_numeric(exp_pool["amount"], errors="coerce").fillna(0.0).round().astype(int)
+
+    enriched: list[dict[str, Any]] = []
+    for idx, row in anomalies_df.iterrows():
+        dt_iso = pd.Timestamp(row["date"]).strftime("%Y-%m-%d") if pd.notna(row["date"]) else ""
+        desc = str(row["description"])
+        cat = str(row["category"])
+        amt_int = int(round(float(row["amount"])))
+        matched_id: int | None = None
+
+        if has_id and not exp_pool.empty:
+            cands = exp_pool.loc[
+                (exp_pool["_date_iso"] == dt_iso)
+                & (exp_pool["description"].astype(str) == desc)
+                & (exp_pool["_amt_int"] == amt_int)
+                & (~exp_pool["id"].isin(used_ids))
+            ]
+            if cands.empty:
+                cands = exp_pool.loc[
+                    (exp_pool["description"].astype(str) == desc)
+                    & (exp_pool["_amt_int"] == amt_int)
+                    & (~exp_pool["id"].isin(used_ids))
+                ]
+            if not cands.empty:
+                matched_id = int(cands.iloc[0]["id"])
+                used_ids.add(matched_id)
+
+        anom_key = f"tx:{matched_id}" if matched_id is not None else f"sig:{dt_iso}|{desc}|{amt_int}|{idx}"
+        enriched.append(
+            {
+                "tx_id": matched_id,
+                "anom_key": anom_key,
+                "date": row["date"],
+                "description": desc,
+                "category": cat,
+                "amount": float(row["amount"]),
+                "cat_avg": float(row.get("cat_avg", 0.0)),
+                "ratio": float(row.get("ratio", 1.0)),
+                "reason": str(row.get("reason", "")),
+            }
+        )
+    return enriched
+
+
+def extract_micro_transactions(
+    df: pd.DataFrame,
+    selected_month: str,
+    threshold: float = 100_000.0,
+) -> pd.DataFrame:
+    """Extract the exact real expense transactions (<= 100,000 VND) that compose `micro_spending`, sorted newest first."""
+    if df is None or df.empty:
+        return pd.DataFrame(columns=["id", "date", "description", "category", "amount"])
+    period_df = filter_by_month(df, selected_month)
+    if period_df.empty:
+        return pd.DataFrame(columns=["id", "date", "description", "category", "amount"])
+    exp = period_df.loc[
+        (period_df["type"] == "expense")
+        & (pd.to_numeric(period_df["amount"], errors="coerce").fillna(0.0) <= threshold)
+    ].copy()
+    if exp.empty:
+        return exp
+    sort_cols = ["date", "id"] if "id" in exp.columns else ["date"]
+    return exp.sort_values(sort_cols, ascending=[False] * len(sort_cols)).reset_index(drop=True)
+
+
+def build_continuous_monthly_trend(tr_df: pd.DataFrame) -> tuple[list[str], dict[str, list[float]]]:
+    """Build multi-month continuous series per active category (zero single-point orphan dots)."""
+    if tr_df is None or tr_df.empty:
+        return [], {}
+    pos_df = tr_df.loc[pd.to_numeric(tr_df["amount"], errors="coerce").fillna(0.0) > 0].copy()
+    if pos_df.empty:
+        return [], {}
+    months = sorted(pos_df["year_month"].dropna().astype(str).unique().tolist())
+    if len(months) < 2:
+        return months, {}
+
+    cat_totals = pos_df.groupby("category")["amount"].sum().sort_values(ascending=False)
+    active_cats = [str(c) for c in cat_totals.index.tolist()]
+    piv = (
+        pos_df.pivot_table(index="year_month", columns="category", values="amount", aggfunc="sum", fill_value=0.0)
+        .reindex(months, fill_value=0.0)
+    )
+    series_map: dict[str, list[float]] = {}
+    for cat in active_cats:
+        if cat in piv.columns:
+            series_map[cat] = [float(v) for v in piv[cat].tolist()]
+    return months, series_map
+
+
+# ---------------------------------------------------------------------------
+# Sub-Section Renderers
+# ---------------------------------------------------------------------------
+def _render_spending_status_banner(spikes: list[dict[str, Any]], theme_mode: str, lang: str) -> None:
+    p = get_palette(theme_mode)
+    is_dark = str(theme_mode).lower() == "dark"
+
+    if spikes:
+        max_chg = max(float(s.get("change_pct", 0.0)) for s in spikes)
+        is_severe = max_chg >= 50.0
+        cls_mod = "cg-sp-status-danger" if is_severe else "cg-sp-status-warn"
+        circle_bg = "#EF4444" if is_severe else "#F59E0B"
+        title_col = p["danger"] if is_severe else p["warning"]
+        pill_cls = "cg-sp-pill-danger" if is_severe else "cg-sp-pill-warn"
+        pill_lbl = html.escape(t("sp_banner_danger_pill" if is_severe else "sp_banner_warn_pill", lang))
+        pill_ic = icon_svg("alert_triangle", color="currentColor", size=13)
+        left_ic = icon_svg("alert_triangle", color="#FFFFFF", size=15)
+        items_str = " · ".join(
+            f"<strong>{html.escape(cat_label(s['category'], lang))}</strong> "
+            f"(+{s['change_pct']:.0f}%, +{html.escape(format_vnd(s['diff'], compact=True))})"
+            for s in spikes[:3]
+        )
+        title_txt = html.escape(t("sp_banner_spike_title", lang))
+        body_html = items_str
+    else:
+        cls_mod = "cg-sp-status-stable"
+        circle_bg = "#10B981"
+        title_col = "#34D399" if is_dark else "#059669"
+        pill_cls = "cg-sp-pill-pos"
+        pill_lbl = html.escape(t("sp_banner_pos_pill", lang))
+        pill_ic = icon_svg("check_circle", color="currentColor", size=13)
+        left_ic = (
+            '<svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" '
+            'stroke="#FFFFFF" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">'
+            '<polyline points="20 6 9 17 4 12"/></svg>'
+        )
+        title_txt = html.escape(t("sp_banner_stable_title", lang))
+        body_html = html.escape(t("sp_banner_stable_body", lang))
+
+    st.markdown(
+        f'<div class="cg-sp-status-banner {cls_mod}" role="status">'
+        f'<div class="cg-sp-status-left">'
+        f'<span class="cg-sp-status-circle" style="background:{circle_bg};">{left_ic}</span>'
+        f'<div class="cg-sp-status-lines">'
+        f'<div class="cg-sp-status-title" style="color:{title_col};">{title_txt}</div>'
+        f'<div class="cg-sp-status-body">{body_html}</div>'
+        f'</div>'
+        f'</div>'
+        f'<span class="cg-sp-status-pill {pill_cls}">{pill_ic}<span>{pill_lbl}</span></span>'
+        f'</div>',
+        unsafe_allow_html=True,
+    )
+
+
+def _render_empty_box(title: str, subtitle: str, icon_name: str = "chart_empty", theme_mode: str = "light", compact: bool = False) -> None:
+    p = get_palette(theme_mode)
+    svg = icon_svg(icon_name, color=p["primary"], size=18)
+    cls_extra = " cg-sp-empty-compact" if compact else ""
+    sub_html = f'<div class="cg-sp-empty-sub">{html.escape(subtitle)}</div>' if subtitle else ""
+    ic_html = "" if compact else f'<span class="cg-sp-empty-icon">{svg}</span>'
+    st.markdown(
+        f'<div class="cg-sp-empty-box{cls_extra}">'
+        f'{ic_html}'
+        f'<div class="cg-sp-empty-title">{html.escape(title)}</div>'
+        f'{sub_html}'
+        f'</div>',
+        unsafe_allow_html=True,
+    )
+
+
+def _clear_sp_cat_filter() -> None:
+    st.session_state["sp_selected_cat"] = None
+
+
+def _render_category_donut_card(
+    active_bd: pd.DataFrame,
+    total_expense: float,
+    selected_month: str,
+    theme_mode: str,
+    lang: str,
+) -> None:
+    p = get_palette(theme_mode)
+    n_cats = int(len(active_bd))
+    title_str = t("sp_donut_title_tpl", lang).format(n=n_cats)
+
+    with st.container(border=True):
+        render_section_header(
+            title_str,
+            t("sp_donut_sub", lang),
+            icon_name="pie_chart",
+            theme_mode=theme_mode,
+        )
+        if active_bd.empty:
+            _render_empty_box(
+                t("sp_anom_empty", lang),
+                t("sp_empty_all", lang),
+                icon_name="pie_chart",
+                theme_mode=theme_mode,
+            )
+            return
+
+        raw_cats = [str(c) for c in active_bd["category"].tolist()]
+        sel_cat = st.session_state.get("sp_selected_cat")
+        if sel_cat not in raw_cats:
+            sel_cat = None
+            st.session_state["sp_selected_cat"] = None
+
+        donut_key = f"sp_donut_chart_{selected_month}_{lang}_{theme_mode}"
+        fig_donut = build_clean_donut_figure(
+            active_bd,
+            total_expense,
+            height=248,
+            theme_mode=theme_mode,
+            lang=lang,
+            selected_category=sel_cat,
+        )
+        donut_event = st.plotly_chart(
+            fig_donut,
+            theme=None,
+            config={"displayModeBar": False},
+            key=donut_key,
+            on_select="rerun",
+            selection_mode="points",
+        )
+
+        # Sync Plotly Donut slice click cleanly (no cluttered extra pills row by default)
+        pts = []
+        if donut_event and isinstance(donut_event, dict):
+            pts = donut_event.get("selection", {}).get("points", []) or []
+        elif donut_event and hasattr(donut_event, "selection"):
+            pts = getattr(donut_event.selection, "points", []) or []
+
+        sig_key = f"_prev_donut_pts_{donut_key}"
+        cur_pts_sig = repr(pts)
+        if st.session_state.get(sig_key) != cur_pts_sig:
+            st.session_state[sig_key] = cur_pts_sig
+            if pts:
+                pt0 = pts[0]
+                clicked_cat = None
+                cd = pt0.get("customdata") if isinstance(pt0, dict) else getattr(pt0, "customdata", None)
+                if isinstance(cd, (list, tuple)) and cd:
+                    clicked_cat = str(cd[0])
+                else:
+                    p_idx = pt0.get("point_index", pt0.get("point_number")) if isinstance(pt0, dict) else getattr(pt0, "point_index", None)
+                    if p_idx is not None and 0 <= int(p_idx) < len(raw_cats):
+                        clicked_cat = raw_cats[int(p_idx)]
+                if clicked_cat in raw_cats:
+                    st.session_state["sp_selected_cat"] = None if clicked_cat == sel_cat else clicked_cat
+                    st.rerun()
+
+        # Only show slim active filter bar when a slice is actively selected
+        if sel_cat:
+            f_c1, f_c2 = st.columns([3.8, 1.3], vertical_alignment="center")
+            with f_c1:
+                c_hex = category_color(sel_cat)
+                st.markdown(
+                    f"<div style='font-size:0.8rem;color:{p['ink_secondary']};'>"
+                    f"{html.escape(t('sp_filter_hint', lang))} "
+                    f"<span class='cg-sp-cat-dot' style='background:{c_hex};margin-left:4px;'></span>"
+                    f"<strong>{html.escape(cat_label(sel_cat, lang))}</strong></div>",
+                    unsafe_allow_html=True,
+                )
+            with f_c2:
+                st.button(
+                    t("sp_clear_cat_filter", lang),
+                    icon=":material/close:",
+                    key="sp_btn_clear_cat",
+                    on_click=_clear_sp_cat_filter,
+                    width="stretch",
+                )
+
+        display_bd = active_bd.loc[active_bd["category"] == sel_cat] if sel_cat else active_bd
+        h_cat = html.escape(t("sp_tbl_cat", lang))
+        h_cnt = html.escape(t("sp_tbl_cnt", lang))
+        h_tot = html.escape(t("sp_tbl_tot", lang))
+        h_shr = html.escape(t("sp_tbl_shr", lang))
+        h_mom = html.escape(t("mom_col", lang))
+
+        cat_rows_html: list[str] = []
+        for _, br in display_bd.iterrows():
+            c_raw = str(br["category"])
+            c_dot = category_color(c_raw)
+            c_lbl = html.escape(cat_label(c_raw, lang))
+            cnt_i = int(br["tx_count"])
+            tot_s = html.escape(format_vnd(br["amount"]))
+            shr_s = f"{float(br['share_pct']):.1f}%"
+            chg_v = br["change_pct"]
+            if pd.notna(chg_v):
+                chg_s = f"{float(chg_v):+.0f}%"
+                chg_col = p["danger"] if float(chg_v) >= 20 else (p["success"] if float(chg_v) < 0 else p["muted"])
+            else:
+                chg_s = "—"
+                chg_col = p["muted"]
+            row_cls = " class='cg-sp-row-active'" if (sel_cat and c_raw == sel_cat) else ""
+            cat_rows_html.append(
+                f"<tr{row_cls}>"
+                f"<td style='white-space:nowrap;font-weight:500;'><span class='cg-sp-cat-dot' style='background:{c_dot};'></span>{c_lbl}</td>"
+                f"<td class='ml-num' style='text-align:right;color:{p['muted']};'>{cnt_i}</td>"
+                f"<td class='ml-num' style='text-align:right;font-weight:600;'>{tot_s}</td>"
+                f"<td class='ml-num' style='text-align:right;color:{p['ink_secondary']};'>{shr_s}</td>"
+                f"<td class='ml-num' style='text-align:right;font-weight:600;color:{chg_col};'>{chg_s}</td>"
+                f"</tr>"
+            )
+
+        st.markdown(
+            f"<div class='cg-sp-table-wrap'><table class='cg-sp-table'>"
+            f"<thead><tr><th>{h_cat}</th><th style='text-align:right;'>{h_cnt}</th>"
+            f"<th style='text-align:right;'>{h_tot}</th><th style='text-align:right;'>{h_shr}</th>"
+            f"<th style='text-align:right;'>{h_mom}</th></tr></thead>"
+            f"<tbody>{''.join(cat_rows_html)}</tbody></table></div>",
+            unsafe_allow_html=True,
+        )
+
+
+def _render_category_trend_card(
+    active_bd: pd.DataFrame,
+    tr_df: pd.DataFrame,
+    theme_mode: str,
+    lang: str,
+) -> None:
+    p = get_palette(theme_mode)
+    is_dark = str(theme_mode).lower() == "dark"
+    months, series_map = build_continuous_monthly_trend(tr_df)
+    has_multi_months = len(months) >= 2 and bool(series_map)
+
+    with st.container(border=True):
+        st.markdown('<span class="cg-sp-marker cg-sp-trend-card-marker"></span>', unsafe_allow_html=True)
+        render_section_header(
+            t("sp_trend_title", lang),
+            t("sp_trend_sub", lang),
+            icon_name="trending_up",
+            theme_mode=theme_mode,
+        )
+
+        # Case 1: < 2 months of expense data -> clean Empty State (no broken floating dots)
+        if not has_multi_months:
+            _render_empty_box(
+                t("sp_trend_empty_1m_title", lang),
+                t("sp_trend_empty_1m_sub", lang),
+                icon_name="chart_empty",
+                theme_mode=theme_mode,
+            )
+            return
+
+        # Case 2: >= 2 months -> Two-tone Brand Pink Grouped Bars (`So với tháng trước`) | Spline Lines (`Xu hướng nhiều tháng`)
+        m_opt1 = t("mom_col", lang)
+        m_opt2 = t("sp_trend_multi", lang)
+        has_prev_period = not active_bd.empty and float(active_bd["prev_amount"].sum()) > 0
+        if st.session_state.get("sp_trend_mode") not in (m_opt1, m_opt2):
+            st.session_state["sp_trend_mode"] = m_opt1 if has_prev_period else m_opt2
+
+        t_view = (
+            st.segmented_control(
+                "sp_trend_mode",
+                options=[m_opt1, m_opt2],
+                label_visibility="collapsed",
+                key="sp_trend_mode",
+            )
+            or m_opt2
+        )
+
+        if t_view == m_opt1:
+            if not has_prev_period:
+                _render_empty_box(
+                    t("sp_trend_empty_prev_title", lang),
+                    t("sp_trend_empty_prev_sub", lang),
+                    icon_name="calendar",
+                    theme_mode=theme_mode,
+                )
+                return
+
+            xl = [cat_label(str(c), lang) for c in active_bd["category"]]
+            prev_lbl = t("sp_trend_prev_bar", lang)
+            cur_lbl = t("sp_trend_cur_bar", lang)
+            prev_cd = [format_vnd(v) for v in active_bd["prev_amount"]]
+            cur_cd = [
+                [
+                    format_vnd(v),
+                    f"{float(chg):+.0f}%" if pd.notna(chg) else "—",
+                ]
+                for v, chg in zip(active_bd["amount"], active_bd["change_pct"])
+            ]
+
+            prev_pink = "#F48FB1" if not is_dark else "#F9A8D4"
+            cur_magenta = "#C2185B" if not is_dark else "#EC4899"
+            spike_red = "#DC2626" if not is_dark else "#EF4444"
+            cur_bar_colors = [
+                spike_red if (pd.notna(chg) and float(chg) >= 20.0) else cur_magenta
+                for chg in active_bd["change_pct"]
+            ]
+
+            fig_m = go.Figure()
+            fig_m.add_trace(
+                go.Bar(
+                    name=prev_lbl,
+                    x=xl,
+                    y=active_bd["prev_amount"],
+                    customdata=prev_cd,
+                    marker=dict(color=prev_pink, cornerradius=5),
+                    hovertemplate=f"<b>%{{x}}</b><br>{html.escape(prev_lbl)}: %{{customdata}}<extra></extra>",
+                )
+            )
+            fig_m.add_trace(
+                go.Bar(
+                    name=cur_lbl,
+                    x=xl,
+                    y=active_bd["amount"],
+                    customdata=cur_cd,
+                    marker=dict(color=cur_bar_colors, cornerradius=5),
+                    hovertemplate=(
+                        f"<b>%{{x}}</b><br>{html.escape(cur_lbl)}: %{{customdata[0]}}"
+                        f"<br>{html.escape(m_opt1)}: %{{customdata[1]}}<extra></extra>"
+                    ),
+                )
+            )
+            fig_m.update_layout(barmode="group", bargap=0.34, bargroupgap=0.10)
+            apply_plotly_theme(fig_m, height=388, show_legend=True, theme_mode=theme_mode)
+            fig_m.update_layout(
+                margin=dict(l=60, r=14, t=32, b=32),
+                legend=dict(
+                    orientation="h",
+                    yanchor="bottom",
+                    y=1.03,
+                    xanchor="right",
+                    x=1.0,
+                    font=dict(size=11.5, color=p["ink_secondary"]),
+                ),
+            )
+            apply_vnd_axis(fig_m, list(active_bd["prev_amount"]) + list(active_bd["amount"]), axis="y")
+            st.plotly_chart(fig_m, theme=None, config={"displayModeBar": False})
+        else:
+            x_labels = [format_year_month_short(ym, lang=lang) for ym in months]
+            fig_l = go.Figure()
+            all_y_vals: list[float] = []
+            for cat, y_vals in series_map.items():
+                all_y_vals.extend(y_vals)
+                c_name = cat_label(cat, lang)
+                c_col = category_color(cat)
+                cd_vals = [format_vnd(v) for v in y_vals]
+                fig_l.add_trace(
+                    go.Scatter(
+                        x=x_labels,
+                        y=y_vals,
+                        customdata=cd_vals,
+                        mode="lines+markers",
+                        name=c_name,
+                        line=dict(color=c_col, width=2.5, shape="spline", smoothing=0.75),
+                        marker=dict(color=c_col, size=6.5, line=dict(color=p["surface"], width=1.5)),
+                        hovertemplate=f"<b>{html.escape(c_name)}</b> · %{{x}}<br>%{{customdata}}<extra></extra>",
+                    )
+                )
+            apply_plotly_theme(fig_l, height=388, show_legend=True, theme_mode=theme_mode)
+            fig_l.update_layout(
+                margin=dict(l=60, r=14, t=36, b=32),
+                hovermode="x unified",
+            )
+            apply_vnd_axis(fig_l, all_y_vals, axis="y")
+            st.plotly_chart(fig_l, theme=None, config={"displayModeBar": False})
+
+
+def _render_anomalies_blush_card(
+    anomalies_df: pd.DataFrame,
+    cur_exp_df: pd.DataFrame,
+    user: dict | None,
+    theme_mode: str,
+    lang: str,
+) -> None:
+    """Bottom-Left (~50% width): Soft blush card containing white inline anomaly action rows."""
+    p = get_palette(theme_mode)
+    items = attach_anomaly_identities(anomalies_df, cur_exp_df)
+
+    if user:
+        ignored_set = get_ignored_anomalies(int(user["id"]))
+    else:
+        ignored_set = set(st.session_state.get("guest_ignored_anomalies", []))
+
+    def _save_ignored(updated: set[str]) -> None:
+        if user:
+            set_ignored_anomalies(int(user["id"]), updated)
+        else:
+            st.session_state["guest_ignored_anomalies"] = sorted(updated)
+
+    total_cnt = len(items)
+    ignored_in_period = [it for it in items if it["anom_key"] in ignored_set]
+    active_in_period = [it for it in items if it["anom_key"] not in ignored_set]
+
+    with st.container(border=True):
+        st.markdown('<span class="cg-sp-marker cg-sp-anom-outer-marker"></span>', unsafe_allow_html=True)
+
+        f_all_key, f_act_key, f_ign_key = "all", "active", "ignored"
+        filter_labels = {
+            f_act_key: f"{t('sp_anom_filter_active', lang)} ({len(active_in_period)})",
+            f_all_key: f"{t('sp_anom_filter_all', lang)} ({total_cnt})",
+            f_ign_key: f"{t('sp_anom_filter_ignored', lang)} ({len(ignored_in_period)})",
+        }
+
+        if total_cnt > 0 and len(ignored_in_period) > 0:
+            h_left, h_right = st.columns([1.35, 1.55], vertical_alignment="center")
+            with h_left:
+                ic_warn = icon_svg("alert_triangle", color=p["warning"], size=16)
+                st.markdown(
+                    f'<div style="margin-bottom:6px;"><div class="ml-card-title">{ic_warn}<span>{html.escape(t("sp_anom_title", lang))}</span></div></div>',
+                    unsafe_allow_html=True,
+                )
+            with h_right:
+                if st.session_state.get("sp_anom_filter_mode") not in filter_labels:
+                    st.session_state["sp_anom_filter_mode"] = f_act_key
+                anom_mode = (
+                    st.segmented_control(
+                        "sp_anom_filter_mode",
+                        options=[f_act_key, f_all_key, f_ign_key],
+                        format_func=lambda k: filter_labels[k],
+                        label_visibility="collapsed",
+                        key="sp_anom_filter_mode",
+                    )
+                    or f_act_key
+                )
+        else:
+            ic_warn = icon_svg("alert_triangle", color=p["warning"], size=16)
+            st.markdown(
+                f'<div style="margin-bottom:6px;"><div class="ml-card-title">{ic_warn}<span>{html.escape(t("sp_anom_title", lang))}</span></div></div>',
+                unsafe_allow_html=True,
+            )
+            anom_mode = f_act_key
+            st.session_state["sp_anom_filter_mode"] = f_act_key
+
+        # Inline quick Undo bar immediately after ignoring an anomaly
+        last_ign = st.session_state.get("sp_last_ignored_anom")
+        if isinstance(last_ign, dict) and last_ign.get("key") in ignored_set:
+            u_c1, u_c2 = st.columns([3.4, 1.15], vertical_alignment="center")
+            with u_c1:
+                st.caption(f"{t('sp_anom_undo_banner', lang)} **{last_ign.get('desc', '')}**")
+            with u_c2:
+                if st.button(
+                    t("sp_anom_undo", lang),
+                    icon=":material/undo:",
+                    key="sp_anom_quick_undo_btn",
+                    width="stretch",
+                ):
+                    ignored_set.discard(str(last_ign["key"]))
+                    _save_ignored(ignored_set)
+                    st.session_state.pop("sp_last_ignored_anom", None)
+                    st.toast(t("sp_anom_undone_toast", lang), icon=":material/undo:")
+                    st.rerun()
+
+        if total_cnt == 0:
+            _render_empty_box(
+                t("sp_anom_empty", lang),
+                "",
+                icon_name="check_circle",
+                theme_mode=theme_mode,
+                compact=True,
+            )
+            return
+
+        visible_items = (
+            active_in_period if anom_mode == f_act_key else (ignored_in_period if anom_mode == f_ign_key else items)
+        )
+        if not visible_items:
+            empty_msg = t("sp_anom_empty_active", lang) if anom_mode == f_act_key else t("sp_anom_empty_ignored", lang)
+            _render_empty_box(empty_msg, "", icon_name="check_circle", theme_mode=theme_mode, compact=True)
+            return
+
+        for idx, it in enumerate(visible_items):
+            a_key = str(it["anom_key"])
+            tx_id = it["tx_id"]
+            is_ignored = a_key in ignored_set
+            cat_raw = str(it["category"])
+            cat_lbl = html.escape(cat_label(cat_raw, lang))
+            raw_dt = format_date(it["date"])
+            short_dt = raw_dt[:5] if len(raw_dt) >= 10 and raw_dt[2] == "/" and raw_dt[5] == "/" else raw_dt
+            dt_str = html.escape(short_dt)
+            full_dt_str = html.escape(raw_dt)
+            amt_str = html.escape(format_vnd(it["amount"]))
+            ratio_str = html.escape(t("sp_anom_ratio_tpl", lang).format(r=f"{it['ratio']:.1f}"))
+            reason_str = html.escape(it["reason"]) if it.get("reason") else ""
+            sub_parts = [p_s for p_s in (dt_str, cat_lbl, reason_str) if p_s]
+            sub_line = " · ".join(sub_parts)
+            full_sub_line = " · ".join([p_s for p_s in (full_dt_str, cat_lbl, reason_str) if p_s])
+            row_ic = icon_svg("sliders", color=p["primary"], size=14)
+            ign_tag = (
+                f' <span class="ml-pill ml-pill-neutral">{html.escape(t("sp_anom_ignored_tag", lang))}</span>'
+                if is_ignored
+                else ""
+            )
+
+            with st.container(border=True):
+                st.markdown('<span class="cg-sp-marker cg-sp-anom-row-marker"></span>', unsafe_allow_html=True)
+                c_main, c_cat_act, c_ign_act = st.columns([3.04, 1.12, 0.92], gap="small", vertical_alignment="center")
+                with c_main:
+                    st.markdown(
+                        f'<div class="cg-sp-anom-inline">'
+                        f'<div style="display:flex;align-items:center;gap:8px;min-width:0;flex:1;">'
+                        f'<span class="cg-sp-anom-icon-box">{row_ic}</span>'
+                        f'<div style="min-width:0;flex:1;" title="{html.escape(it["description"])}">'
+                        f'<div style="font-weight:700;font-size:0.85rem;color:{p["ink"]};overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">'
+                        f'{html.escape(it["description"])}{ign_tag}</div>'
+                        f'<div style="font-size:0.73rem;color:{p["muted"]};margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="{full_sub_line}">'
+                        f'{sub_line}</div>'
+                        f'</div>'
+                        f'</div>'
+                        f'<div style="text-align:right;flex-shrink:0;">'
+                        f'<div class="ml-num" style="font-weight:700;font-size:0.86rem;color:{p["ink"]};">{amt_str}</div>'
+                        f'<span class="ml-pill ml-pill-danger" style="margin-top:2px;font-size:0.67rem;">{ratio_str}</span>'
+                        f'</div>'
+                        f'</div>',
+                        unsafe_allow_html=True,
+                    )
+
+                with c_cat_act:
+                    with st.popover(t("sp_anom_change_cat", lang), width="stretch"):
+                        cat_options = list(EXPENSE_CATEGORIES)
+                        if cat_raw not in cat_options:
+                            cat_options.append(cat_raw)
+                        with st.form(f"sp_anom_cat_form_{a_key}_{idx}"):
+                            chosen_cat = st.selectbox(
+                                t("sp_fixed_cat_lbl", lang),
+                                options=cat_options,
+                                index=cat_options.index(cat_raw),
+                                format_func=lambda c: cat_label(c, lang),
+                                key=f"sp_anom_sel_{a_key}_{idx}",
+                            )
+                            sub_cat = st.form_submit_button(
+                                t("sp_anom_save_cat", lang),
+                                icon=":material/check:",
+                                type="primary",
+                                width="stretch",
+                            )
+                        if sub_cat:
+                            if user and tx_id is not None:
+                                with st.spinner("..."):
+                                    ok = update_transaction_category(
+                                        tx_id=int(tx_id),
+                                        user_id=int(user["id"]),
+                                        new_category=chosen_cat,
+                                    )
+                                if ok:
+                                    st.session_state["force_reload_db"] = True
+                                    st.toast(t("sp_anom_cat_saved_toast", lang), icon=":material/check_circle:")
+                                    st.rerun()
+                                else:
+                                    st.error(t("sp_anom_cat_err_toast", lang))
+                            else:
+                                st.error(t("sp_anom_cat_err_toast", lang))
+
+                with c_ign_act:
+                    if is_ignored:
+                        if st.button(
+                            t("sp_anom_undo", lang),
+                            icon=":material/undo:",
+                            key=f"sp_anom_undo_{a_key}_{idx}",
+                            width="stretch",
+                        ):
+                            ignored_set.discard(a_key)
+                            _save_ignored(ignored_set)
+                            if isinstance(last_ign, dict) and last_ign.get("key") == a_key:
+                                st.session_state.pop("sp_last_ignored_anom", None)
+                            st.toast(t("sp_anom_undone_toast", lang), icon=":material/undo:")
+                            st.rerun()
+                    else:
+                        if st.button(
+                            t("sp_anom_ignore", lang),
+                            icon=":material/visibility_off:",
+                            key=f"sp_anom_ign_{a_key}_{idx}",
+                            width="stretch",
+                        ):
+                            ignored_set.add(a_key)
+                            _save_ignored(ignored_set)
+                            st.session_state["sp_last_ignored_anom"] = {
+                                "key": a_key,
+                                "desc": it["description"],
+                            }
+                            st.toast(t("sp_anom_ignored_toast", lang), icon=":material/visibility_off:")
+                            st.rerun()
+
+
+def _render_micro_spending_compact_card(
+    micro: dict[str, Any],
+    micro_tx_df: pd.DataFrame,
+    selected_month: str,
+    theme_mode: str,
+    lang: str,
+) -> None:
+    """Bottom-Middle (~25% width): Compact summary card with circular pink chevron toggle for details."""
+    p = get_palette(theme_mode)
+    cnt = int(micro.get("count", 0))
+    tot = float(micro.get("total", 0.0))
+    shr = float(micro.get("share_pct", 0.0))
+    avg_val = (tot / cnt) if cnt > 0 else 0.0
+    is_open = bool(st.session_state.get("sp_micro_open", False))
+
+    with st.container(border=True):
+        st.markdown('<span class="cg-sp-marker cg-sp-compact-card-marker"></span>', unsafe_allow_html=True)
+        render_section_header(
+            t("sp_micro_title", lang),
+            "",
+            icon_name="repeat",
+            theme_mode=theme_mode,
+        )
+
+        sub_txt = (
+            t("sp_micro_sub_tpl", lang).format(n=cnt, pct=f"{shr:.1f}")
+            if cnt > 0
+            else t("sp_micro_empty", lang)
+        )
+        avg_tip = f"{t('sp_micro_kpi_avg', lang)}: {format_vnd(avg_val)}" if cnt > 0 else ""
+
+        c_sum, c_chev = st.columns([4.2, 1.0], vertical_alignment="center")
+        with c_sum:
+            st.markdown(
+                f'<div title="{html.escape(avg_tip)}">'
+                f'<div class="cg-sp-big-num">{html.escape(format_vnd(tot))}</div>'
+                f'<div class="cg-sp-sub-meta">{html.escape(sub_txt)}</div>'
+                f'</div>',
+                unsafe_allow_html=True,
+            )
+        with c_chev:
+            st.markdown('<span class="cg-sp-marker cg-sp-chevron-marker"></span>', unsafe_allow_html=True)
+            chev_icon = ":material/keyboard_arrow_up:" if is_open else ":material/keyboard_arrow_down:"
+            if st.button(
+                "",
+                icon=chev_icon,
+                help=t("sp_micro_toggle_help", lang),
+                key=f"sp_micro_toggle_btn_{selected_month}",
+                disabled=(cnt == 0),
+            ):
+                st.session_state["sp_micro_open"] = not is_open
+                st.rerun()
+
+        if is_open and cnt > 0 and not micro_tx_df.empty:
+            hdf = micro.get("top_habits", pd.DataFrame())
+            if hdf is not None and not hdf.empty:
+                chips_html = "".join(
+                    f'<span class="cg-sp-habit-pill">'
+                    f'<strong>{html.escape(habit_label(str(hr["habit_group"]), lang))}</strong>'
+                    f'<span>· {int(hr["tx_count"])}x</span>'
+                    f'</span>'
+                    for _, hr in hdf.head(4).iterrows()
+                )
+                st.markdown(f'<div class="cg-sp-habit-strip">{chips_html}</div>', unsafe_allow_html=True)
+
+            limit_key = f"sp_micro_limit_{selected_month}"
+            cur_limit = int(st.session_state.get(limit_key, 10))
+            shown_df = micro_tx_df.iloc[:cur_limit]
+            h_dt = "Ngày" if lang == "vi" else "Date"
+            h_ds = "Giao dịch" if lang == "vi" else "Transaction"
+            h_am = "Số tiền" if lang == "vi" else "Amount"
+
+            tx_rows_html: list[str] = []
+            for _, mr in shown_df.iterrows():
+                c_raw = str(mr["category"])
+                c_col = category_color(c_raw)
+                tx_rows_html.append(
+                    f"<tr>"
+                    f"<td style='white-space:nowrap;color:{p['muted']};'>{html.escape(format_date(mr['date']))}</td>"
+                    f"<td style='font-weight:500;'><span class='cg-sp-cat-dot' style='background:{c_col};'></span>{html.escape(str(mr['description']))}</td>"
+                    f"<td class='ml-num' style='text-align:right;font-weight:600;white-space:nowrap;'>{html.escape(format_vnd(mr['amount']))}</td>"
+                    f"</tr>"
+                )
+
+            st.markdown(
+                f"<div class='cg-sp-table-wrap' style='max-height:260px;'><table class='cg-sp-table'>"
+                f"<thead><tr><th>{h_dt}</th><th>{h_ds}</th><th style='text-align:right;'>{h_am}</th></tr></thead>"
+                f"<tbody>{''.join(tx_rows_html)}</tbody></table></div>",
+                unsafe_allow_html=True,
+            )
+
+            remaining = len(micro_tx_df) - len(shown_df)
+            if remaining > 0 or cur_limit > 10:
+                b_more, b_less = st.columns(2)
+                with b_more:
+                    if remaining > 0 and st.button(
+                        t("sp_micro_show_more", lang).format(rem=remaining),
+                        key=f"sp_micro_more_{selected_month}",
+                        width="stretch",
+                    ):
+                        st.session_state[limit_key] = cur_limit + 10
+                        st.rerun()
+                with b_less:
+                    if cur_limit > 10 and st.button(
+                        t("sp_micro_collapse_list", lang),
+                        key=f"sp_micro_less_{selected_month}",
+                        width="stretch",
+                    ):
+                        st.session_state[limit_key] = 10
+                        st.rerun()
+
+
+def _render_fixed_expense_inline_form(user: dict, lang: str, key_suffix: str = "hdr") -> None:
+    with st.form(f"add_fixed_expense_form_{key_suffix}", clear_on_submit=True):
+        f_name = st.text_input(
+            t("sp_fixed_name_lbl", lang),
+            placeholder=t("sp_fixed_name_ph", lang),
+        )
+        fc1, fc2 = st.columns(2)
+        with fc1:
+            f_amt = st.number_input(
+                t("sp_fixed_amt_lbl", lang),
+                min_value=1_000,
+                max_value=200_000_000,
+                value=500_000,
+                step=50_000,
+            )
+        with fc2:
+            f_day = st.number_input(
+                t("sp_fixed_day_lbl", lang),
+                min_value=1,
+                max_value=31,
+                value=5,
+                step=1,
+            )
+        f_cat = st.selectbox(
+            t("sp_fixed_cat_lbl", lang),
+            options=EXPENSE_CATEGORIES,
+            index=EXPENSE_CATEGORIES.index("Bills"),
+            format_func=lambda c: cat_label(c, lang),
+        )
+        b_save, b_cancel = st.columns([1.4, 0.9], gap="small")
+        with b_save:
+            add_btn = st.form_submit_button(
+                t("sp_fixed_save_add", lang),
+                icon=":material/add:",
+                type="primary",
+                width="stretch",
+            )
+        with b_cancel:
+            cancel_btn = st.form_submit_button(
+                t("del_cancel_btn", lang),
+                width="stretch",
+            )
+    if cancel_btn:
+        st.session_state["sp_show_add_fixed_form"] = False
+        st.rerun()
+    if add_btn:
+        if not f_name.strip():
+            st.error(t("sp_fixed_name_err", lang))
+        else:
+            insert_fixed_expense(
+                user_id=user["id"],
+                name=f_name.strip(),
+                amount=float(f_amt),
+                category=f_cat,
+                due_day=int(f_day),
+            )
+            st.session_state["sp_show_add_fixed_form"] = False
+            st.toast(f"{t('sp_fixed_added_toast', lang)} ({f_name.strip()})", icon=":material/check_circle:")
+            st.rerun()
 
 
 def _render_fixed_expenses_section(
     user: dict | None,
     recurring_df: pd.DataFrame,
+    recurring_monthly_total: float,
     theme_mode: str,
     lang: str,
 ) -> None:
-    """Render Recurring & User-Managed Fixed Monthly Expenses (Add / Delete)."""
+    """Bottom-Right (~25% width): Compact summary card aligned with Col 2 + soft pink pill CTA + inline Edit/Delete."""
+    p = get_palette(theme_mode)
+    annual_est = float(recurring_monthly_total) * 12.0
+    n_items = int(len(recurring_df)) if recurring_df is not None else 0
+    annual_str = format_vnd(annual_est, compact=(annual_est > 0))
+    sub_meta = (
+        f"{n_items} {t('sp_items_unit', lang)} • ~{annual_str}/{t('sp_per_yr', lang)}"
+        if n_items > 0
+        else f"~{annual_str} / {t('sp_per_yr', lang)}"
+    )
+
     with st.container(border=True):
+        st.markdown('<span class="cg-sp-marker cg-sp-compact-card-marker"></span>', unsafe_allow_html=True)
         render_section_header(
-            "Chi tiêu cố định & Định kỳ hàng tháng" if lang == "vi" else "Fixed Monthly Expenses & Subscriptions",
-            "Tự thêm hoặc xóa các khoản chi cố định (tiền phòng, Wifi, Spotify...) để tính vào dự báo."
-            if lang == "vi"
-            else "Add or delete monthly fixed expenses (rent, internet, subscriptions...) included in forecasts.",
-            icon_name="repeat",
+            t("sp_fixed_title", lang),
+            "",
+            icon_name="calendar",
             theme_mode=theme_mode,
         )
 
+        disp_monthly = format_vnd(recurring_monthly_total, compact=(recurring_monthly_total >= 10_000_000))
         if user:
-            with st.expander(
-                "Thêm khoản chi tiêu cố định mới" if lang == "vi" else "Add Fixed Monthly Expense",
-                icon=":material/add_circle:",
-            ):
-                with st.form("add_fixed_expense_form", clear_on_submit=True):
-                    f_name = st.text_input(
-                        "Tên khoản chi cố định" if lang == "vi" else "Fixed Expense Name",
-                        placeholder="VD: Tiền thuê phòng, Wifi FPT, Spotify..." if lang == "vi" else "Ex: Rent, Internet, Spotify...",
+            c_tot, c_cta = st.columns([0.95, 1.49], gap="small", vertical_alignment="center")
+            with c_tot:
+                st.markdown(
+                    f'<div title="{html.escape(format_vnd(recurring_monthly_total))}">'
+                    f'<div class="cg-sp-big-num">{html.escape(disp_monthly)}</div>'
+                    f'<div class="cg-sp-sub-meta" title="{html.escape(sub_meta)}">{html.escape(sub_meta)}</div>'
+                    f'</div>',
+                    unsafe_allow_html=True,
+                )
+            with c_cta:
+                st.markdown('<span class="cg-sp-marker cg-sp-pink-pill-marker"></span>', unsafe_allow_html=True)
+                if st.button(
+                    t("sp_fixed_add_cta", lang),
+                    key="sp_fixed_add_toggle_btn",
+                    width="stretch",
+                ):
+                    st.session_state["sp_show_add_fixed_form"] = not bool(
+                        st.session_state.get("sp_show_add_fixed_form", False)
                     )
-                    fc1, fc2 = st.columns(2)
-                    with fc1:
-                        f_amt = st.number_input(
-                            "Số tiền / tháng (VND)" if lang == "vi" else "Amount / month (VND)",
-                            min_value=1_000,
-                            max_value=200_000_000,
-                            value=500_000,
-                            step=50_000,
-                        )
-                    with fc2:
-                        f_day = st.number_input(
-                            "Ngày đến hạn (1-31)" if lang == "vi" else "Due day (1-31)",
-                            min_value=1,
-                            max_value=31,
-                            value=5,
-                            step=1,
-                        )
-                    f_cat = st.selectbox(
-                        "Danh mục" if lang == "vi" else "Category",
-                        options=EXPENSE_CATEGORIES,
-                        index=EXPENSE_CATEGORIES.index("Bills"),
-                        format_func=lambda c: cat_label(c, lang),
-                    )
-                    add_btn = st.form_submit_button(
-                        "Thêm khoản cố định" if lang == "vi" else "Add Fixed Expense",
-                        icon=":material/add:",
-                        type="primary",
-                        width="stretch",
-                    )
-                if add_btn:
-                    if not f_name.strip():
-                        st.error("Vui lòng nhập tên khoản chi cố định." if lang == "vi" else "Please enter a name.")
-                    else:
-                        insert_fixed_expense(
-                            user_id=user["id"],
-                            name=f_name.strip(),
-                            amount=float(f_amt),
-                            category=f_cat,
-                            due_day=int(f_day),
-                        )
-                        st.toast(
-                            f"Đã thêm khoản cố định: {f_name.strip()}!"
-                            if lang == "vi"
-                            else f"Added fixed expense: {f_name.strip()}!"
-                        )
-                        st.rerun()
-
-        if recurring_df.empty:
-            st.info(
-                "Chưa có khoản chi cố định nào. Bấm mục **Thêm khoản chi tiêu cố định mới** phía trên để tự thêm!"
-                if lang == "vi"
-                else "No fixed or recurring expenses yet. Click **Add Fixed Monthly Expense** above!"
+                    st.rerun()
+            if st.session_state.get("sp_show_add_fixed_form", False):
+                st.markdown("<div style='height:6px;'></div>", unsafe_allow_html=True)
+                _render_fixed_expense_inline_form(user, lang, key_suffix="hdr")
+        else:
+            st.markdown(
+                f'<div>'
+                f'<div class="cg-sp-big-num">{html.escape(disp_monthly)}</div>'
+                f'<div class="cg-sp-sub-meta">{html.escape(sub_meta)}</div>'
+                f'</div>',
+                unsafe_allow_html=True,
             )
+
+        if recurring_df is None or recurring_df.empty:
             return
 
+        st.markdown("<div style='height:6px;'></div>", unsafe_allow_html=True)
+        per_mo_unit = f"/{t('sp_per_mo', lang)}"
+        next_lbl = "Kỳ tới" if lang == "vi" else "Next"
+
         for idx, r in recurring_df.iterrows():
-            due = pd.Timestamp(r["next_due_date"]).strftime("%d/%m/%Y")
+            due = format_date(r["next_due_date"])
             is_manual = bool(r.get("is_manual", False))
             fixed_id = r.get("fixed_id")
-            var = "warning" if r["category"] == "Entertainment" else "primary"
-            badge = (
-                ("Cố định · Tự thêm" if lang == "vi" else "Fixed · Manual")
-                if is_manual
-                else ("Subscription" if r["category"] == "Entertainment" else ("Cố định · Tự nhận" if lang == "vi" else "Auto-Detected"))
+            cat_raw = str(r["category"])
+            cat_col = category_color(cat_raw)
+            cat_lbl = html.escape(cat_label(cat_raw, lang))
+            day_i = int(r["typical_day"])
+            day_lbl = f"Ngày {day_i}" if lang == "vi" else f"Day {day_i}"
+            sub_txt = f"{day_lbl} ({next_lbl}: {due})"
+
+            item_card_html = (
+                f'<div class="cg-sp-fixed-item">'
+                f'<div style="min-width:0;flex:1;">'
+                f'<div style="font-weight:600;font-size:0.82rem;color:{p["ink"]};overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">'
+                f'{html.escape(str(r["merchant"]))}</div>'
+                f'<div style="font-size:0.72rem;color:{p["muted"]};margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">'
+                f'<span class="cg-sp-cat-dot" style="background:{cat_col};margin-right:4px;"></span>{cat_lbl} · {html.escape(sub_txt)}</div>'
+                f'</div>'
+                f'<div class="ml-num" style="font-weight:700;font-size:0.82rem;color:{p["ink"]};flex-shrink:0;">'
+                f'{html.escape(format_vnd(r["avg_amount"], compact=True))}{html.escape(per_mo_unit)}</div>'
+                f'</div>'
             )
+
             if is_manual and user and pd.notna(fixed_id):
-                c_item, c_del = st.columns([6.2, 0.85], vertical_alignment="center")
+                fid = int(fixed_id)
+                c_item, c_edit, c_del = st.columns([4.5, 0.65, 0.65], gap="small", vertical_alignment="center")
                 with c_item:
-                    render_alert_item(
-                        title=str(r["merchant"]),
-                        subtitle=f"{cat_label(r['category'], lang)} · Ngày {int(r['typical_day'])} (Next: {due})",
-                        amount_str=f"{format_vnd(r['avg_amount'])}/mo",
-                        badge_text=badge,
-                        variant=var,
-                        theme_mode=theme_mode,
-                    )
+                    st.markdown(item_card_html, unsafe_allow_html=True)
+                with c_edit:
+                    st.markdown('<span class="cg-sp-marker cg-sp-mini-act-marker"></span>', unsafe_allow_html=True)
+                    with st.popover("", icon=":material/edit:", help=t("sp_fixed_edit_help", lang)):
+                        cat_opts = list(EXPENSE_CATEGORIES)
+                        if cat_raw not in cat_opts:
+                            cat_opts.append(cat_raw)
+                        with st.form(f"edit_fixed_form_{fid}_{idx}"):
+                            e_name = st.text_input(t("sp_fixed_name_lbl", lang), value=str(r["merchant"]))
+                            ec1, ec2 = st.columns(2)
+                            with ec1:
+                                e_amt = st.number_input(
+                                    t("sp_fixed_amt_lbl", lang),
+                                    min_value=1_000,
+                                    max_value=200_000_000,
+                                    value=max(int(round(float(r["avg_amount"]))), 1_000),
+                                    step=50_000,
+                                )
+                            with ec2:
+                                e_day = st.number_input(
+                                    t("sp_fixed_day_lbl", lang),
+                                    min_value=1,
+                                    max_value=31,
+                                    value=min(max(day_i, 1), 31),
+                                    step=1,
+                                )
+                            e_cat = st.selectbox(
+                                t("sp_fixed_cat_lbl", lang),
+                                options=cat_opts,
+                                index=cat_opts.index(cat_raw),
+                                format_func=lambda c: cat_label(c, lang),
+                            )
+                            save_edit = st.form_submit_button(
+                                t("sp_fixed_save_edit", lang),
+                                icon=":material/check:",
+                                type="primary",
+                                width="stretch",
+                            )
+                        if save_edit:
+                            if not e_name.strip():
+                                st.error(t("sp_fixed_name_err", lang))
+                            else:
+                                update_fixed_expense(
+                                    fixed_id=fid,
+                                    user_id=user["id"],
+                                    name=e_name.strip(),
+                                    amount=float(e_amt),
+                                    category=e_cat,
+                                    due_day=int(e_day),
+                                )
+                                st.toast(t("sp_fixed_updated_toast", lang), icon=":material/check_circle:")
+                                st.rerun()
                 with c_del:
-                    if st.button("", icon=":material/delete:", help="Xóa khoản cố định" if lang == "vi" else "Delete fixed expense", key=f"del_fix_{int(fixed_id)}_{idx}", width="stretch"):
-                        delete_fixed_expense(int(fixed_id), user_id=user["id"])
-                        st.toast("Đã xóa khoản chi cố định!" if lang == "vi" else "Fixed expense deleted!")
+                    st.markdown('<span class="cg-sp-marker cg-sp-mini-act-marker"></span>', unsafe_allow_html=True)
+                    if st.button(
+                        "",
+                        icon=":material/delete:",
+                        help=t("sp_fixed_del_help", lang),
+                        key=f"del_fix_{fid}_{idx}",
+                    ):
+                        delete_fixed_expense(fid, user_id=user["id"])
+                        st.toast(t("sp_fixed_deleted_toast", lang), icon=":material/delete:")
                         st.rerun()
             else:
-                render_alert_item(
-                    title=str(r["merchant"]),
-                    subtitle=f"{cat_label(r['category'], lang)} · ~{format_vnd(r['annual_cost'], compact=True)}/yr · Next: {due}",
-                    amount_str=f"{format_vnd(r['avg_amount'])}/mo",
-                    badge_text=badge,
-                    variant=var,
-                    theme_mode=theme_mode,
-                )
+                st.markdown(item_card_html, unsafe_allow_html=True)
 
 
+# ---------------------------------------------------------------------------
+# Main Page Entrypoint (`pages/spending.py:render`)
+# ---------------------------------------------------------------------------
 def render(
     df: pd.DataFrame,
     selected_month: str,
@@ -159,14 +1567,20 @@ def render(
     lang: str = "vi",
     user: dict | None = None,
 ) -> None:
+    _ = monthly_budget
     p = get_palette(theme_mode)
-    period_label = fmt_month_label(selected_month, lang=lang, is_latest=False)
+    _inject_spending_scoped_css(theme_mode)
+    period_label = fmt_month_label(selected_month, lang=lang)
 
+    # 1. Clean Synchronized Page Header
     st.markdown(
         f"""
-        <h1 class="ml-page-title">{html.escape(t('sp_title', lang))} • {html.escape(period_label)}</h1>
-        <div class="ml-page-subtitle">{html.escape(t('sp_sub', lang))}</div>
-        <div style="height:12px;"></div>
+        <div class="cg-sp-head">
+            <div>
+                <h1 class="ml-page-title" style="margin-bottom:2px;">{html.escape(t('sp_title', lang))} • {html.escape(period_label)}</h1>
+                <div class="ml-page-subtitle">{html.escape(t('sp_sub', lang))}</div>
+            </div>
+        </div>
         """,
         unsafe_allow_html=True,
     )
@@ -174,21 +1588,45 @@ def render(
     fixed_expenses = load_fixed_expenses(user["id"]) if user else []
     spending = analyze_spending(df, selected_month, fixed_expenses=fixed_expenses)
 
-    if df.empty:
-        st.info(
-            "Chưa có dữ liệu giao dịch chi tiêu. Bạn vẫn có thể tự thêm các **khoản chi cố định hàng tháng** ở khung bên dưới!"
-            if lang == "vi"
-            else "No spending transactions yet. You can already add your **fixed monthly expenses** below!"
+    # Empty state when user has zero transactions overall
+    if df is None or df.empty:
+        with st.container(border=True):
+            _render_empty_box(
+                t("sp_title", lang),
+                t("sp_empty_all", lang),
+                icon_name="wallet",
+                theme_mode=theme_mode,
+                compact=True,
+            )
+            _, cta_col, _ = st.columns([0.3, 0.4, 0.3])
+            with cta_col:
+                if st.button(
+                    t("quick_capture_cta", lang),
+                    icon=":material/bolt:",
+                    type="primary",
+                    key="sp_empty_quick_capture_btn",
+                    width="stretch",
+                ):
+                    open_quick_capture_modal("quick")
+                    st.rerun()
+        st.markdown("<div style='height:14px;'></div>", unsafe_allow_html=True)
+        _render_fixed_expenses_section(
+            user,
+            spending["recurring"],
+            float(spending["recurring_monthly_total"]),
+            theme_mode,
+            lang,
         )
-        _render_fixed_expenses_section(user, spending["recurring"], theme_mode, lang)
         return
 
     breakdown: pd.DataFrame = spending["category_breakdown"]
+    active_bd: pd.DataFrame = compute_active_category_breakdown(breakdown)
     anomalies_df: pd.DataFrame = spending["anomalies"]
     recurring_df: pd.DataFrame = spending["recurring"]
     micro = spending.get("micro_spending", {"count": 0, "total": 0.0, "share_pct": 0.0, "top_habits": pd.DataFrame()})
     spikes = spending["spikes"]
 
+    # 2. Four Overview KPI Cards (100% preserved formulas)
     k1, k2, k3, k4 = st.columns(4)
     with k1:
         render_kpi_card(
@@ -197,20 +1635,21 @@ def render(
             icon_name="credit_card",
             icon_color=p["danger"],
             icon_bg=p["danger_soft"],
-            pill_text=f"{len(breakdown)} {'danh mục' if lang == 'vi' else 'categories'}",
+            pill_text=f"{len(active_bd)} {t('sp_cat_count_unit', lang)}",
             pill_variant="neutral",
             sparkline="down",
         )
     with k2:
+        top_cat_val = cat_label(spending["top_category"], lang) if not active_bd.empty else "—"
         render_kpi_card(
             label=t("kpi_top_cat", lang),
-            value=cat_label(spending["top_category"], lang),
-            icon_name="award",
+            value=top_cat_val,
+            icon_name="bookmark",
             icon_color=p["primary"],
             icon_bg=p["primary_soft"],
             pill_text=f"{spending['top_category_share']:.1f}%",
             pill_variant="primary",
-            footer_note=format_vnd(spending["top_category_amount"], compact=True),
+            footer_note=format_vnd(spending["top_category_amount"], compact=True) if not active_bd.empty else "—",
         )
     with k3:
         anom_cnt = len(anomalies_df)
@@ -220,177 +1659,91 @@ def render(
             icon_name="alert_triangle",
             icon_color=p["danger"] if anom_cnt > 0 else p["success"],
             icon_bg=p["danger_soft"] if anom_cnt > 0 else p["success_soft"],
-            pill_text=("Cần xem lại" if lang == "vi" else "Review") if anom_cnt > 0 else ("Ổn định" if lang == "vi" else "Stable"),
+            pill_text=t("sp_review_pill", lang) if anom_cnt > 0 else t("sp_stable_pill", lang),
             pill_variant="danger" if anom_cnt > 0 else "success",
             footer_note=format_vnd(anomalies_df["amount"].sum(), compact=True) if anom_cnt > 0 else "—",
         )
     with k4:
+        yr_est = float(spending["recurring_monthly_total"]) * 12.0
         render_kpi_card(
             label=t("kpi_recurring", lang),
             value=format_vnd(spending["recurring_monthly_total"]),
             icon_name="repeat",
             icon_color=p["warning"],
             icon_bg=p["warning_soft"],
-            pill_text=f"{len(recurring_df)} {'khoản' if lang == 'vi' else 'items'}",
+            pill_text=f"{len(recurring_df)} {t('sp_items_unit', lang)}",
             pill_variant="warning",
-            footer_note=f"~{format_vnd(spending['recurring_monthly_total'] * 12, compact=True)}/{'năm' if lang == 'vi' else 'yr'}",
+            footer_note=f"~{format_vnd(yr_est, compact=(yr_est > 0))} / {t('sp_per_yr', lang)}",
         )
 
-    if spikes:
-        items_str = " · ".join(
-            f"<strong>{html.escape(cat_label(s['category'], lang))}</strong> (+{s['change_pct']:.0f}%, +{format_vnd(s['diff'], compact=True)})"
-            for s in spikes[:3]
-        )
-        render_ai_banner(
-            title="Danh mục tăng mạnh so với tháng trước" if lang == "vi" else "Categories Spiking vs. Last Month",
-            body_html=items_str,
-            icon_name="alert_triangle",
+    # 3. Spending Status Banner (Left solid circle + 2 lines | Right `✓ Tích cực` / `⚠ Cần chú ý` pill)
+    _render_spending_status_banner(spikes, theme_mode=theme_mode, lang=lang)
+
+    # 4. Balanced 2-Column Chart Section (`1 : 1` — Donut+Table Left | Two-Tone Pink Trend Right)
+    c_left, c_right = st.columns([1.0, 1.0], gap="medium")
+    with c_left:
+        _render_category_donut_card(
+            active_bd=active_bd,
+            total_expense=float(spending["total_expense"]),
+            selected_month=selected_month,
             theme_mode=theme_mode,
+            lang=lang,
         )
-    else:
-        render_ai_banner(
-            title="Chi tiêu ổn định" if lang == "vi" else "Stable Spending Behavior",
-            body_html="Không có danh mục nào tăng đột biến >20% so với tháng trước." if lang == "vi" else "No category spiked >20% compared to last month.",
-            icon_name="shield_check",
+    with c_right:
+        _render_category_trend_card(
+            active_bd=active_bd,
+            tr_df=spending["monthly_category_trend"],
             theme_mode=theme_mode,
+            lang=lang,
         )
 
-    c1, c2 = st.columns([1.05, 1.15])
-    with c1:
-        with st.container(border=True):
-            render_section_header(
-                "Phân bổ 6 danh mục chi tiêu" if lang == "vi" else "6-Category Breakdown",
-                "Đặt vòng tròn bên trái & chú thích tỷ lệ bên phải (0% đè chữ)." if lang == "vi" else "Donut left + vertical percentage legend right.",
-                icon_name="pie_chart",
-                theme_mode=theme_mode,
-            )
-            if not breakdown.empty:
-                st.plotly_chart(
-                    build_clean_donut_figure(breakdown, spending["total_expense"], height=290, theme_mode=theme_mode, lang=lang),
-                    config={"displayModeBar": False},
-                )
-                tbl = pd.DataFrame(
-                    {
-                        "Danh mục" if lang == "vi" else "Category": [cat_label(c, lang) for c in breakdown["category"]],
-                        "GD" if lang == "vi" else "TX": breakdown["tx_count"].astype(int),
-                        "Tổng chi" if lang == "vi" else "Total": [format_vnd(v) for v in breakdown["amount"]],
-                        "%" : [f"{pct:.1f}%" for pct in breakdown["share_pct"]],
-                        "MoM": [f"{chg:+.0f}%" if pd.notna(chg) else "—" for chg in breakdown["change_pct"]],
-                    }
-                )
-                st.dataframe(tbl, hide_index=True, height=225)
+    st.markdown("<div style='height:16px;'></div>", unsafe_allow_html=True)
 
-    with c2:
-        with st.container(border=True):
-            render_section_header(
-                "Xu hướng tăng giảm theo danh mục" if lang == "vi" else "Category Trend & MoM Comparison",
-                "Cột đỏ đánh dấu danh mục tăng trên +20%." if lang == "vi" else "Red bars highlight categories spiking >20%.",
-                icon_name="trending_up",
-                theme_mode=theme_mode,
-            )
-            m_opt1 = "So với tháng trước" if lang == "vi" else "vs. Last Month"
-            m_opt2 = "Xu hướng nhiều tháng" if lang == "vi" else "Multi-Month Trend"
-            t_view = st.segmented_control("sp_trend_mode", options=[m_opt1, m_opt2], default=m_opt1, label_visibility="collapsed")
+    # 5. Bottom 3-Card Single Horizontal Row (`[2.1, 1.0, 1.0]` matching target mockup)
+    cur_period_df = filter_by_month(df, selected_month)
+    cur_exp_df = cur_period_df.loc[cur_period_df["type"] == "expense"].copy() if not cur_period_df.empty else pd.DataFrame()
+    micro_tx_df = extract_micro_transactions(df, selected_month)
 
-            if t_view == m_opt1 and not breakdown.empty and breakdown["prev_amount"].sum() > 0:
-                xl = [cat_label(c, lang) for c in breakdown["category"]]
-                fig_m = go.Figure()
-                fig_m.add_trace(go.Bar(name="Tháng trước" if lang == "vi" else "Last Month", x=xl, y=breakdown["prev_amount"], marker=dict(color="#94A3B8", cornerradius=6)))
-                fig_m.add_trace(
-                    go.Bar(
-                        name="Kỳ hiện tại" if lang == "vi" else "Current",
-                        x=xl,
-                        y=breakdown["amount"],
-                        marker=dict(color=[p["danger"] if (pd.notna(c) and c >= 20) else p["primary"] for c in breakdown["change_pct"]], cornerradius=6),
-                    )
-                )
-                fig_m.update_layout(barmode="group", bargap=0.25)
-                apply_plotly_theme(fig_m, height=280, theme_mode=theme_mode)
-                st.plotly_chart(fig_m, config={"displayModeBar": False})
-            else:
-                tr_df = spending["monthly_category_trend"]
-                fig_l = go.Figure()
-                for cat in tr_df["category"].unique():
-                    sub = tr_df.loc[tr_df["category"] == cat].sort_values("year_month")
-                    fig_l.add_trace(
-                        go.Scatter(
-                            x=sub["year_month"], y=sub["amount"], mode="lines+markers",
-                            name=cat_label(cat, lang),
-                            line=dict(color=get_category_color(cat), width=2.4, shape="spline"),
-                        )
-                    )
-                apply_plotly_theme(fig_l, height=280, theme_mode=theme_mode)
-                st.plotly_chart(fig_l, config={"displayModeBar": False})
+    b_anom, b_micro, b_fixed = st.columns([2.12, 0.92, 1.24], gap="medium")
+    with b_anom:
+        _render_anomalies_blush_card(
+            anomalies_df=anomalies_df,
+            cur_exp_df=cur_exp_df,
+            user=user,
+            theme_mode=theme_mode,
+            lang=lang,
+        )
+    with b_micro:
+        _render_micro_spending_compact_card(
+            micro=micro,
+            micro_tx_df=micro_tx_df,
+            selected_month=selected_month,
+            theme_mode=theme_mode,
+            lang=lang,
+        )
+    with b_fixed:
+        _render_fixed_expenses_section(
+            user=user,
+            recurring_df=recurring_df,
+            recurring_monthly_total=float(spending["recurring_monthly_total"]),
+            theme_mode=theme_mode,
+            lang=lang,
+        )
 
-            # Anomaly scatter
-            cur_exp = filter_by_month(df, selected_month)
-            cur_exp = cur_exp.loc[cur_exp["type"] == "expense"].copy()
-            if not cur_exp.empty:
-                render_section_header(
-                    "Phát hiện giao dịch đột biến (IQR + Z-score)" if lang == "vi" else "Statistical Anomaly Scatter",
-                    "",
-                    icon_name="alert_triangle",
-                    theme_mode=theme_mode,
-                )
-                anom_set = set(anomalies_df["description"].tolist()) if not anomalies_df.empty else set()
-                cur_exp["is_anom"] = cur_exp["description"].isin(anom_set)
-                fig_s = go.Figure()
-                norm = cur_exp.loc[~cur_exp["is_anom"]]
-                anom = cur_exp.loc[cur_exp["is_anom"]]
-                fig_s.add_trace(go.Scatter(x=norm["date"], y=norm["amount"], mode="markers", name="Normal", marker=dict(color=p["primary"], size=8, opacity=0.65), text=norm["description"]))
-                if not anom.empty:
-                    fig_s.add_trace(go.Scatter(x=anom["date"], y=anom["amount"], mode="markers", name="Anomaly", marker=dict(color=p["danger"], size=13, line=dict(color="#FFFFFF", width=2)), text=anom["description"]))
-                apply_plotly_theme(fig_s, height=195, theme_mode=theme_mode)
-                st.plotly_chart(fig_s, config={"displayModeBar": False})
-
-    st.markdown("<div style='height:12px;'></div>", unsafe_allow_html=True)
-
-    b1, b2 = st.columns(2)
-    with b1:
-        with st.container(border=True):
-            render_section_header("Giao dịch bất thường phát hiện" if lang == "vi" else "Detected Anomalies", "", icon_name="alert_triangle", theme_mode=theme_mode)
-            if anomalies_df.empty:
-                st.success("Không phát hiện giao dịch bất thường." if lang == "vi" else "No anomalies detected.")
-            else:
-                for _, r in anomalies_df.iterrows():
-                    render_alert_item(
-                        title=str(r["description"]),
-                        subtitle=f"{pd.Timestamp(r['date']).strftime('%d/%m/%Y')} · {cat_label(r['category'], lang)} · {r['reason']}",
-                        amount_str=format_vnd(r["amount"]),
-                        badge_text=f"{r['ratio']:.1f}x TB",
-                        variant="danger",
-                        theme_mode=theme_mode,
-                    )
-
-        with st.container(border=True):
-            render_section_header(
-                "Rò rỉ khoản chi nhỏ lặp lại (<= 100.000 ₫)" if lang == "vi" else "Micro-Spending Leaks (<= 100k VND)",
-                f"{micro['count']} GD · {format_vnd(micro['total'])} ({micro['share_pct']:.1f}%)",
-                icon_name="coffee",
-                theme_mode=theme_mode,
-            )
-            hdf = micro.get("top_habits", pd.DataFrame())
-            if hdf is not None and not hdf.empty:
-                for _, hr in hdf.head(4).iterrows():
-                    render_alert_item(
-                        title=str(hr["habit_group"]),
-                        subtitle=f"{int(hr['tx_count'])} GD · TB {format_vnd(hr['avg_ticket'])}",
-                        amount_str=format_vnd(hr["total"]),
-                        badge_text=f"{int(hr['tx_count'])}x",
-                        variant="warning",
-                        theme_mode=theme_mode,
-                    )
-
-    with b2:
-        _render_fixed_expenses_section(user, recurring_df, theme_mode, lang)
-
-    with st.expander("Đánh giá độ chính xác mô hình ML (Scikit-learn 5-Fold CV)" if lang == "vi" else "ML Categorization Model Accuracy (5-Fold CV)", icon=":material/neurology:"):
-        ev = get_ml_evaluation()
-        m1, m2, m3, m4 = st.columns(4)
-        m1.metric("Logistic Regression CV", f"{ev['accuracy_pct']}%")
-        m2.metric("Macro F1-Score", f"{ev['macro_f1_pct']}%")
-        m3.metric("Random Forest CV", f"{ev['rf_comparison_accuracy_pct']}%")
-        m4.metric("Training Corpus", f"{ev['corpus_size']} samples")
-        per_df = pd.DataFrame(ev["per_class"])
-        per_df["category"] = per_df["category"].map(lambda c: cat_label(c, lang))
-        st.dataframe(per_df, hide_index=True)
+    if is_dev_mode():
+        st.markdown("<div style='height:12px;'></div>", unsafe_allow_html=True)
+        with st.expander(
+            "Đánh giá độ chính xác mô hình ML (Scikit-learn 5-Fold CV)"
+            if lang == "vi"
+            else "ML Categorization Model Accuracy (5-Fold CV)",
+            icon=":material/neurology:",
+        ):
+            ev = get_ml_evaluation()
+            m1, m2, m3, m4 = st.columns(4)
+            m1.metric("Logistic Regression CV", f"{ev['accuracy_pct']}%")
+            m2.metric("Macro F1-Score", f"{ev['macro_f1_pct']}%")
+            m3.metric("Random Forest CV", f"{ev['rf_comparison_accuracy_pct']}%")
+            m4.metric("Training Corpus", f"{ev['corpus_size']} samples")
+            per_df = pd.DataFrame(ev["per_class"])
+            per_df["category"] = per_df["category"].map(lambda c: cat_label(c, lang))
+            st.dataframe(per_df, hide_index=True)

@@ -1,37 +1,30 @@
-"""Product Knowledge Base & Floating Circular AI Help Widget Engine (MoneyLens AI).
+"""Product Knowledge Base & Floating Help Widget Engine (MoneyLens AI).
 
-Knows every screen, feature, input syntax, legal bank sync approach, Dark/Light mode,
-VI/EN language switcher, and account workflow in MoneyLens AI — ensuring accurate answers
-in both Vietnamese and English (powered by Gemini 2.5 Flash when API key is configured,
-with instant deterministic bilingual fallback offline).
+Provides concise app usage guidance (`+ Ghi nhanh`, receipt scanning, bank email sync,
+monthly budget, preferences) and explains basic personal finance concepts in Vietnamese
+or English without exposing internal technical details.
 """
 
 from __future__ import annotations
 
-import os
 from typing import Any
 
 from src.llm_client import generate_universal_reply
 
 APP_MANUAL_CONTEXT = """
-HƯỚNG DẪN VẬN HÀNH CHÍNH THỨC CỦA MONEYLENS AI:
-1. BỐ CỤC GIAO DIỆN:
-   - Thanh Header trên cùng màu xanh đen đậm trải kín 2 bên: Logo MoneyLens AI bên trái; bên phải gồm nút đổi ngôn ngữ (VI / EN), nút bật/tắt Dark / Light Mode, hồ sơ tên tài khoản Google đang đăng nhập, nút Hồ sơ và Đăng xuất.
-   - Thanh Sub-navigation ngang: Chuyển 4 màn hình chính:
-     (1) Tổng quan tài chính (Overview — có bảng giao dịch và tính năng Xóa giao dịch nhập nhầm)
-     (2) Phân tích chi tiêu (Spending Insights — có tính năng Thêm & Xóa khoản chi tiêu cố định hàng tháng)
-     (3) Dự báo tài chính (Financial Forecast & What-If)
-     (4) Trợ lý AI Advisor (trả lời mọi câu hỏi như ChatGPT/Gemini kèm ngữ cảnh tài chính cá nhân)
-   - Khung bên trái (Ghi chép & Đồng bộ AI — KHÔNG dùng file CSV):
-     • Tab "Nhập nhanh": Gõ câu ngắn như "Xăng 100k", "Highlands 45k", "Nhận lương 8.5tr".
-     • Tab "Chụp Bill": Tải ảnh hoặc chụp camera để AI OCR bóc tách hóa đơn.
-     • Tab "Bank Sync": Bật nhận biến động số dư qua **Email ngân hàng (Gmail IMAP + App Password)** → Tự động quét ngay lập tức email mới từ ngân hàng → AI bóc tách dữ liệu → Tự đẩy vào bảng giao dịch! Ngoài ra vẫn hỗ trợ cổng Webhook chỉ-đọc SePay / Casso / PayOS.
-2. ĐĂNG NHẬP GOOGLE & DỮ LIỆU TRẮNG TINH CHO NGƯỜI DÙNG MỚI:
-   - Người dùng đăng nhập bằng tài khoản Google. Thông tin tên, hồ sơ và phiên đăng nhập được lưu vĩnh viễn trong SQLite (đăng nhập lại cùng 1 Gmail không phải nhập lại tên).
-   - Tài khoản mới bắt đầu trắng tinh (0 giao dịch), chỉ lưu dữ liệu khi người dùng tự thêm, chụp bill, bật đồng bộ Email ngân hàng hoặc thêm khoản chi cố định.
-3. THÊM / XÓA GIAO DỊCH & CHI TIÊU CỐ ĐỊNH:
-   - Xóa giao dịch nhập nhầm: ngay dưới bảng "Giao dịch gần đây" ở trang Tổng quan tài chính.
-   - Thêm / Xóa khoản chi tiêu cố định hàng tháng (tiền trọ, điện nước, Wifi, Spotify, Netflix...): trong thẻ "Chi tiêu định kỳ & Khoản cố định" ở trang Phân tích chi tiêu.
+HƯỚNG DẪN SỬ DỤNG ỨNG DỤNG CAPYGO:
+1. GHI NHANH GIAO DỊCH (+ Ghi nhanh ở góc phải thanh trên cùng):
+   - Nhập nhanh: Gõ câu tiếng Việt tự nhiên như "Xăng 100k", "Ăn phở 50k", "Bạn chuyển khoản trả nợ 2 củ". Hệ thống tự tách số tiền và phân loại vào 6 danh mục.
+   - Chụp bill: Tải ảnh hoặc mở máy ảnh chụp hóa đơn in, biên lai chuyển khoản hoặc sổ ghi tay. Sau khi lưu, có thể bấm "Xem bill" ngay trên dòng giao dịch để xem lại ảnh.
+   - Bank Sync: Kết nối hộp thư nhận thông báo biến động số dư ngân hàng bằng Mật khẩu ứng dụng (chế độ chỉ đọc, không dùng mật khẩu ngân hàng), quét xem trước và chọn giao dịch cần thêm.
+2. NĂM TRANG CHÍNH Ở THANH BÊN TRÁI:
+   - Tổng quan tài chính: Xem Tổng thu nhập, Tổng chi tiêu, Số dư hiện tại, Tiến độ ngân sách, biểu đồ dòng tiền, lọc giao dịch theo Ngày/Tháng/Năm và xóa giao dịch nhập nhầm.
+   - Phân tích chi tiêu: Xem tỷ trọng danh mục thực tế, xu hướng biến động giữa các tháng, xử lý giao dịch bất thường, mở chi tiết khoản chi nhỏ và quản lý khoản chi cố định hàng tháng.
+   - Dự báo tài chính: Xem xu hướng số dư 30 ngày tới, lịch khoản phải trả sắp tới và thử kịch bản tiết kiệm hoặc mua sắm lớn.
+   - Trợ lý AI CapyGo: Hỏi đáp chuyên sâu trực tiếp trên số liệu chi tiêu và ngân sách của riêng bạn.
+   - Cài đặt & Ngân sách: Nhập hạn mức ngân sách tháng (hiểu 3tr, 5 củ, 3.000.000), lưu khóa kết nối AI mã hóa theo tài khoản, kiểm tra kết nối và cập nhật hồ sơ.
+3. ĐỔI NGÔN NGỮ & GIAO DIỆN SÁNG/TỐI:
+   - Bấm nút "Ngôn ngữ & Giao diện" ở cuối thanh bên trái để chuyển Tiếng Việt / Tiếng Anh hoặc giao diện Sáng / Tối.
 """
 
 
@@ -40,129 +33,122 @@ def answer_help_question(
     lang: str = "vi",
     api_key: str = "",
     history: list[dict[str, Any]] | None = None,
+    provider: str = "auto",
 ) -> str:
-    """Answer ANY question (both MoneyLens AI guidance and general ChatGPT/Gemini-like queries)."""
+    """Answer CapyGo product usage questions and basic personal finance concepts."""
     q = str(question).strip()
     if not q:
-        return "Hãy nhập câu hỏi bất kỳ của bạn!" if lang == "vi" else "Ask me anything!"
+        return (
+            "Bạn hãy nhập câu hỏi về cách dùng ứng dụng hoặc khái niệm tài chính cá nhân nhé!"
+            if lang == "vi"
+            else "Ask a question about using CapyGo or a personal finance concept!"
+        )
 
     lang_inst = (
-        "Trả lời bằng ngôn ngữ của câu hỏi người dùng (mặc định Tiếng Việt tự nhiên, rõ ràng, súc tích, dễ hiểu)."
+        "Trả lời ngắn gọn, thân thiện bằng Tiếng Việt tự nhiên, không dùng thuật ngữ lập trình."
         if lang == "vi"
-        else "Reply in the user's language (default clear, friendly English)."
+        else "Reply concisely and clearly in friendly English without technical developer jargon."
     )
     system_instruction = (
-        "Bạn là trợ lý AI toàn năng tích hợp trong MoneyLens AI (tương tự ChatGPT / Gemini).\n"
-        "- Bạn có thể trả lời TẤT CẢ mọi câu hỏi thuộc mọi lĩnh vực (tài chính, học tập, lập trình, đời sống, kiến thức chung, viết lách, tính toán...) — KHÔNG bị giới hạn chỉ trong hướng dẫn web.\n"
-        "- Khi người dùng hỏi về cách dùng hoặc tính năng của web MoneyLens AI, hãy trả lời chính xác 100% theo tài liệu vận hành bên dưới.\n"
+        "Bạn là mục Trợ giúp của ứng dụng quản lý tài chính cá nhân CapyGo.\n"
+        "- Nhiệm vụ của bạn: (1) hướng dẫn người dùng sử dụng các tính năng của CapyGo chính xác theo tài liệu bên dưới; "
+        "(2) giải thích dễ hiểu các khái niệm tài chính cá nhân cơ bản (ngân sách, quỹ dự phòng, quy tắc 50/30/20, lãi kép, kiểm soát chi tiêu...).\n"
+        "- Nếu người dùng hỏi chủ đề hoàn toàn ngoài phạm vi hướng dẫn ứng dụng và tài chính cá nhân, hãy từ chối lịch sự trong 1 câu và gợi ý họ hỏi về cách dùng ứng dụng hoặc quản lý tài chính.\n"
         f"- {lang_inst}\n\n"
         f"{APP_MANUAL_CONTEXT}"
     )
 
-    llm_reply, llm_src = generate_universal_reply(
-        user_message=q,
-        system_instruction=system_instruction,
-        history=history,
-        api_key=api_key,
-        max_tokens=700,
-        temperature=0.55,
-    )
-    if llm_reply:
-        return llm_reply
-    if llm_src == "RATE_LIMIT_402" and not any(
-        k in q.lower()
-        for k in ("xăng", "bill", "ngân hàng", "bank", "đăng nhập", "google", "dark", "light", "dự báo", "what-if", "moneylens")
-    ):
-        return (
-            "Cổng AI miễn phí không cần key tạm chạm giới hạn 1 câu/45 giây. Bạn chờ ~30 giây rồi gửi lại, hoặc dán **Gemini API Key miễn phí** vào mục **AI API Key** ở góc dưới bên trái để hỏi mọi câu hỏi không giới hạn!"
-            if lang == "vi"
-            else "The zero-key AI endpoint hit its 1 reply / 45s cooldown. Retry in ~30s, or paste a free Gemini / Groq / OpenAI API key under **AI API Key** (bottom-left) for unlimited replies!"
+    if str(api_key or "").strip():
+        llm_reply, _ = generate_universal_reply(
+            user_message=q,
+            system_instruction=system_instruction,
+            history=history,
+            api_key=api_key,
+            max_tokens=500,
+            temperature=0.4,
+            provider=provider,
+            allow_public_gateway=False,
         )
+        if llm_reply:
+            return llm_reply
 
     low = q.lower()
 
-    # Bilingual deterministic exact product help matcher
-    if any(k in low for k in ("xăng", "100k", "nhập nhanh", "bill", "ảnh", "chụp", "hóa đơn", "ocr", "offline", "csv", "text", "receipt", "photo")):
+    if any(k in low for k in ("xăng", "100k", "nhập nhanh", "ghi nhanh", "bill", "ảnh", "chụp", "hóa đơn", "xem bill", "receipt", "photo")):
         if lang == "en":
             return (
-                "**Quick Offline Entry & Bill OCR (No CSV needed):**\n"
-                "1. On the left **AI Capture** panel, pick **Quick Text** and type e.g. `Gas 100k`, `Highlands 45k`, or `Salary 8.5tr` (multi-line supported). ML auto-categorizes and saves to your account.\n"
-                "2. Pick **Scan Bill** to upload/photograph a receipt — Gemini 2.5 Flash Vision extracts merchant, date, total & category (or edit & confirm offline)."
+                "**Quick Log & Receipt Scanning:**\n"
+                "1. Click **+ Quick Log** at the top-right header and choose **Quick Text** to type natural phrases like `Gas 100k` or `Lunch 50k`.\n"
+                "2. Switch to **Scan Bill** to upload or photograph a receipt. Once saved, click **View Bill** right on the transaction row to inspect the receipt anytime."
             )
         return (
-            "**Cách nhập chi tiêu offline & quét ảnh hóa đơn (không dùng CSV):**\n"
-            "1. Ở khung **Ghi chép & Đồng bộ AI** bên trái, chọn tab **Nhập nhanh** → gõ `Xăng 100k`, `Highlands 45k` hoặc `Nhận lương 8.5tr` (có thể gõ nhiều dòng). AI tự tách tiền và phân loại vào 6 danh mục.\n"
-            "2. Chọn tab **Chụp ảnh Bill** → tải ảnh hoặc chụp trực tiếp hóa đơn để Gemini Vision đọc cửa hàng & số tiền (hoặc xác nhận nhanh ở chế độ offline)."
+            "**Cách ghi nhanh giao dịch và chụp ảnh hóa đơn:**\n"
+            "1. Bấm nút **+ Ghi nhanh** (màu hồng ở góc phải trên cùng) → mục **Nhập nhanh**, gõ tự nhiên như `Xăng 100k`, `Ăn phở 50k` hoặc `Bạn trả nợ 2 củ`.\n"
+            "2. Chuyển sang mục **Chụp bill** để tải ảnh hoặc chụp hóa đơn. Sau khi lưu, bạn có thể bấm **Xem bill** ngay trên dòng giao dịch ở bảng Tổng quan."
         )
 
-    if any(k in low for k in ("ngân hàng", "bank", "api", "phạm pháp", "hợp pháp", "chuyển khoản", "sms", "webhook", "momo", "casso", "sepay", "payos", "legal", "auto")):
+    if any(k in low for k in ("ngân hàng", "bank", "đồng bộ", "email", "phạm pháp", "hợp pháp", "chuyển khoản", "mật khẩu ứng dụng", "legal", "sync")):
         if lang == "en":
             return (
-                "**100% Legal Real-Time Bank Auto-Sync:**\n"
-                "- MoneyLens AI runs a live **Webhook Receiver (Port 8502)** and auto-refreshes every 4 seconds when new transactions arrive — zero bank passwords!\n"
-                "- Supported legal channels in **Bank Sync**: **SePay.vn**, **Casso.vn**, **PayOS** read-only webhooks, plus **SMS / Email / iOS Shortcuts / Android MacroDroid / Gmail Forwarding**.\n"
-                "- Open the **Bank Sync** tab to copy your personal Webhook URL or click **Trigger Real Live Webhook** to watch the dashboard update automatically!"
+                "**Safe Read-Only Bank Email Sync:**\n"
+                "- Click **+ Quick Log** → **Bank Sync** (or click the **Bank not connected** chip in the header).\n"
+                "- Connect your email inbox with a 16-character **App Password** (read-only mode — never uses your banking password).\n"
+                "- Scan to preview transactions first, then check the items you want to add."
             )
         return (
-            "**Đồng bộ ngân hàng tự động hợp pháp 100% (Auto-Update Real-Time):**\n"
-            "- MoneyLens AI tích hợp sẵn **Webhook Receiver (Port 8502)** chạy ngầm và tự động cập nhật biểu đồ/KPI mỗi 4 giây khi có giao dịch mới — tuyệt đối không cần mật khẩu ngân hàng!\n"
-            "- Hỗ trợ đủ 4 kênh hợp pháp trong tab **Bank Sync**: cổng chỉ-đọc **SePay.vn**, **Casso.vn**, **PayOS** và **SMS / Email / iOS Shortcuts / Android MacroDroid / Gmail Forwarding**.\n"
-            "- Vào tab **Bank Sync** bên trái để lấy Webhook URL cá nhân hoặc bấm **Gửi thử giao dịch Webhook thật** xem web tự cập nhật ngay lập tức!"
+            "**Kết nối đồng bộ ngân hàng an toàn (chỉ đọc):**\n"
+            "- Bấm **+ Ghi nhanh** → mục **Bank Sync** (hoặc bấm chip **Chưa kết nối ngân hàng** trên thanh đầu trang).\n"
+            "- Nhập địa chỉ email nhận thông báo biến động số dư kèm **Mật khẩu ứng dụng** 16 ký tự (chỉ đọc email thông báo, tuyệt đối không dùng mật khẩu ngân hàng).\n"
+            "- Hệ thống quét xem trước để bạn tích chọn các giao dịch muốn đưa vào sổ."
         )
 
-    if any(k in low for k in ("đăng nhập", "đăng ký", "tài khoản", "mật khẩu", "google", "hồ sơ", "onboarding", "login", "register", "account", "password")):
+    if any(k in low for k in ("ngân sách", "50/30/20", "dự phòng", "tiết kiệm", "budget", "emergency")):
         if lang == "en":
             return (
-                "**Google Sign-In & Personal Onboarding:**\n"
-                "- Sign in with your own Google email (supports live Google OAuth 2.0 via `.env` and instant local Google sign-in).\n"
-                "- On first login, MoneyLens AI prompts for your **Full Name**, role, monthly income, budget target & goal — then displays your own name & isolated data.\n"
-                "- Click **Profile** or **Sign Out** in the top-right bar anytime to edit your profile or switch Google accounts."
+                "**Monthly Budget & Personal Finance Tips:**\n"
+                "- Go to **Settings & Budget** on the left sidebar and type your target (e.g. `5tr`, `8,000,000`) and press **Save**.\n"
+                "- A common guideline is **50/30/20**: 50% essentials (rent, bills, food), 30% flexible wants, and 20% savings / emergency fund (3–6 months of core expenses)."
             )
         return (
-            "**Đăng nhập Google & Thiết lập hồ sơ cá nhân:**\n"
-            "- Bạn đăng nhập trực tiếp bằng **tài khoản Google** (mỗi tài khoản hoàn toàn tách biệt dữ liệu và tên hiển thị riêng).\n"
-            "- Lần đầu đăng nhập, web sẽ hỏi **Họ và tên** cùng các thông tin tài chính cơ bản (nghề nghiệp, thu nhập, ngân sách, mục tiêu) rồi mới vào trang chính.\n"
-            "- Bạn có thể bấm nút **Hồ sơ** hoặc **Đăng xuất** ở thanh trên cùng bất cứ lúc nào để sửa thông tin hoặc đổi tài khoản Google."
+            "**Thiết lập ngân sách & Mẹo quản lý chi tiêu:**\n"
+            "- Vào mục **Cài đặt & Ngân sách** ở thanh bên trái, gõ hạn mức mong muốn (`3tr`, `5 củ`, `8.000.000`) rồi bấm **Lưu**.\n"
+            "- Nguyên tắc phổ biến **50/30/20**: 50% nhu cầu thiết yếu (ăn ở, hóa đơn), 30% chi tiêu linh hoạt và 20% tiết kiệm / lập **quỹ dự phòng** (tương đương 3–6 tháng chi phí cơ bản)."
         )
 
-    if any(k in low for k in ("dark", "light", "giao diện tối", "giao diện sáng", "ngôn ngữ", "tiếng anh", "language", "theme", "dark mode", "light mode")):
+    if any(k in low for k in ("dark", "light", "tối", "sáng", "giao diện", "ngôn ngữ", "tiếng anh", "language", "theme")):
         if lang == "en":
             return (
-                "**Dark/Light Mode & Language Switcher:**\n"
-                "- Look at the top-right dark header bar: click the **VI / EN** button to switch language instantly, and click **Dark / Light** to toggle theme across all cards and Plotly charts!"
+                "**Switch Language & Light/Dark Appearance:**\n"
+                "- Click **Language & Theme** at the bottom of the left sidebar (above Profile / Sign Out) to switch between **VI / EN** and **Light / Dark** mode."
             )
         return (
-            "**Bật Dark/Light Mode & Đổi ngôn ngữ VI/EN:**\n"
-            "- Ngay trên thanh Header xanh đen trên cùng (góc phải): nhấn nút **VI / EN** để đổi ngôn ngữ toàn web, và nhấn nút **Sáng / Tối** để chuyển giao diện Dark/Light Mode (cả thẻ lẫn biểu đồ tự đổi màu theo)."
+            "**Đổi ngôn ngữ và giao diện Sáng / Tối:**\n"
+            "- Bấm mục **Ngôn ngữ & Giao diện** ở cuối thanh bên trái (ngay phía trên nút Hồ sơ / Đăng xuất) để chuyển nhanh Tiếng Việt / Tiếng Anh hoặc chế độ **Sáng / Tối**."
         )
 
-    if any(k in low for k in ("dự báo", "laptop", "what-if", "forecast", "pdf", "báo cáo", "xuất", "gemini", "api key")):
+    if any(k in low for k in ("khóa", "api", "kết nối ai", "kiểm tra kết nối", "key")):
         if lang == "en":
             return (
-                "**Forecast, PDF Export & Gemini API Key:**\n"
-                "- Open **Financial Forecast** in the top nav to see Statsmodels 30-day projections and test **Save** or **Buy 15M Laptop** presets.\n"
-                "- Click **Export Report** on Overview to download a print-ready PDF/HTML financial summary.\n"
-                "- Add a free **Gemini API Key** inside the left panel's *AI Settings* expander to unlock live Gemini 2.5 Flash Vision OCR and free-form LLM chat."
+                "**Personal AI Connection:**\n"
+                "- Open **Settings & Budget** → **AI Connection**, choose your provider (or leave *Auto-detect*), paste your key, click **Save Key**, and use **Test Connection** to verify."
             )
         return (
-            "**Dự báo What-If, Xuất báo cáo & Gemini API Key:**\n"
-            "- Vào tab **Dự báo tài chính** trên thanh menu ngang để xem dự báo 30 ngày (Statsmodels SES) và bấm thử kịch bản **Tiết kiệm** hoặc **Mua Laptop 15tr**.\n"
-            "- Bấm **Xuất báo cáo (PDF)** ở góc phải màn hình Tổng quan để tải báo cáo in ra PDF.\n"
-            "- Muốn bật đọc ảnh hóa đơn Vision & chat LLM tự do: mở mục **Cấu hình Gemini API** ở góc dưới bên trái và dán API Key (miễn phí tại AI Studio)."
+            "**Kết nối khóa AI cá nhân:**\n"
+            "- Mở trang **Cài đặt & Ngân sách** → khung **Kết nối AI**, chọn nhà cung cấp (hoặc để *Tự nhận theo khóa*), dán khóa rồi bấm **Lưu khóa** và **Kiểm tra kết nối**."
         )
 
     if lang == "en":
         return (
-            "I'm the **MoneyLens AI Guide**! You can ask me about:\n"
-            "- Quick text entry (`Gas 100k`) & Bill Photo OCR\n"
-            "- Legal Bank Transfer Sync & AI memo analysis\n"
-            "- Login / Register & user data isolation\n"
-            "- Dark/Light Mode, VI/EN switcher, Forecast What-If & Report Export"
+            "Welcome to **CapyGo Help**! You can ask me about:\n"
+            "- Logging transactions via **+ Quick Log** & scanning receipts\n"
+            "- Connecting **Bank Sync** safely via email alerts\n"
+            "- Setting your **Monthly Budget** & personal AI key in **Settings**\n"
+            "- Basic finance concepts (50/30/20 rule, emergency fund, recurring bills)"
         )
     return (
-        "Mình là **Trợ lý hướng dẫn MoneyLens AI**! Bạn có thể hỏi mình về:\n"
-        "- Cách đăng nhập **Google**, thiết lập hồ sơ cá nhân lần đầu & đổi tài khoản\n"
-        "- Cách bật **Auto-Sync Webhook** hợp pháp (**SePay / Casso / PayOS / SMS-Email Forwarding**)\n"
-        "- Cách nhập nhanh (`Xăng 100k`) & chụp ảnh hóa đơn Bill OCR\n"
-        "- Bật Dark/Light mode, đổi ngôn ngữ VI/EN, mô phỏng mua Laptop 15tr & xuất báo cáo PDF"
+        "Mình là mục **Trợ giúp** của CapyGo! Bạn có thể hỏi về:\n"
+        "- Cách dùng nút **+ Ghi nhanh** (nhập câu ngắn, chụp ảnh hóa đơn, xem lại bill)\n"
+        "- Cách kết nối **Bank Sync** qua email biến động số dư an toàn\n"
+        "- Cách đặt **Ngân sách tháng**, đổi giao diện **Sáng / Tối** hoặc kết nối khóa AI ở mục **Cài đặt & Ngân sách**\n"
+        "- Các khái niệm tài chính cơ bản (quy tắc 50/30/20, quỹ dự phòng, kiểm soát chi định kỳ)"
     )

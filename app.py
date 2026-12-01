@@ -1,11 +1,4 @@
-"""MoneyLens AI — Production Web Application.
-
-Features:
-- Google Sign-In (Live OAuth 2.0 when configured + instant per-account Google Sign-In locally)
-- Mandatory First-Time Personal Onboarding (Full Name, Occupation, Income, Budget, Goal — zero hardcoded persona!)
-- 100% Legal Real-Time Auto-Updating Bank Sync (Embedded Webhook Receiver for SePay, Casso, PayOS & SMS/Email/App Forwarding)
-- Quick Offline Capture ("Xăng 100k"), Bill Photo OCR Vision, Scikit-learn ML (92.6% CV), Statsmodels 30-day Forecast, AI Advisor
-- Dual Light/Dark Theme, Bilingual VI/EN & Floating Circular AI Help Widget
+"""CapyGo — Smart Personal Finance Web Application.
 
 Run with:
     streamlit run app.py
@@ -24,22 +17,28 @@ load_dotenv()
 from pages import advisor as page_advisor
 from pages import forecast as page_forecast
 from pages import overview as page_overview
+from pages import settings as page_settings
 from pages import spending as page_spending
+from src.data_processing import get_user_ai_config
 from ui.components import render_floating_help_chat
 from ui.i18n import cat_label
+from ui.icons import get_favicon_path
 from ui.layout import (
+    is_any_dialog_open,
+    open_profile_dialog,
+    render_bank_sync_preview_modal,
     render_google_signin_screen,
-    render_left_workspace_panel,
     render_onboarding_screen,
-    render_sub_navigation,
+    render_quick_capture_dialog,
+    render_sidebar_navigation,
     render_top_header,
 )
 from ui.service_adapter import (
+    can_view_bill_for_row,
     create_user_session,
     ensure_email_watcher_running,
     ensure_webhook_server_running,
     exchange_google_oauth_code,
-    get_app_setting,
     get_available_months,
     get_transactions_since_id,
     get_user_by_id,
@@ -51,10 +50,10 @@ from ui.service_adapter import (
 from ui.theme import format_vnd, inject_global_css
 
 st.set_page_config(
-    page_title="MoneyLens AI · Personal Finance Intelligence",
-    page_icon=":material/query_stats:",
+    page_title="CapyGo · Chi tiêu thông thái, tâm thái thảnh thơi",
+    page_icon=get_favicon_path(),
     layout="wide",
-    initial_sidebar_state="collapsed",
+    initial_sidebar_state="expanded",
 )
 
 
@@ -65,8 +64,6 @@ def _init_state() -> None:
         st.session_state["lang"] = "vi"
     if "active_page" not in st.session_state:
         st.session_state["active_page"] = "overview"
-    if "gemini_api_key" not in st.session_state:
-        st.session_state["gemini_api_key"] = os.getenv("GEMINI_API_KEY", "") or get_app_setting("ai_api_key", "")
     if "auto_sync_enabled" not in st.session_state:
         st.session_state["auto_sync_enabled"] = True
     if "force_reload_db" not in st.session_state:
@@ -81,7 +78,7 @@ def _init_state() -> None:
 
 
 def _handle_google_oauth_callback() -> None:
-    """Complete live Google OAuth 2.0 redirect if `?code=...` is present in query params."""
+    """Complete Google OAuth 2.0 redirect if `?code=...` is present in query params."""
     code = st.query_params.get("code")
     if not code:
         return
@@ -89,7 +86,7 @@ def _handle_google_oauth_callback() -> None:
     st.query_params.clear()
     profile, err = exchange_google_oauth_code(code_str)
     if err or profile is None:
-        st.session_state["oauth_error_msg"] = err or "Google OAuth failed."
+        st.session_state["oauth_error_msg"] = err or "Đăng nhập Google không thành công."
         return
     user, u_err = sign_in_with_google_profile(
         email=profile["email"],
@@ -98,7 +95,7 @@ def _handle_google_oauth_callback() -> None:
         google_sub=profile.get("google_sub", ""),
     )
     if u_err or user is None:
-        st.session_state["oauth_error_msg"] = u_err or "Could not create user."
+        st.session_state["oauth_error_msg"] = u_err or "Không thể khởi tạo tài khoản."
         return
     st.session_state["current_user"] = user
     st.session_state["monthly_budget"] = int(user["monthly_budget"])
@@ -110,8 +107,8 @@ def _handle_google_oauth_callback() -> None:
 
 @st.fragment(run_every=timedelta(seconds=4))
 def _live_bank_sync_watcher(user_id: int, lang: str) -> None:
-    """Lightweight 4-second SQLite poller — auto-refreshes the entire dashboard when a Webhook arrives!"""
-    if not st.session_state.get("auto_sync_enabled", True):
+    """Lightweight 4-second poller — pauses whenever any dialog is open so open modals never close mid-entry."""
+    if not st.session_state.get("auto_sync_enabled", True) or is_any_dialog_open():
         return
     cur_sig = get_user_sync_signature(user_id)
     prev_sig = st.session_state.get("db_sync_sig")
@@ -125,19 +122,18 @@ def _live_bank_sync_watcher(user_id: int, lang: str) -> None:
         st.session_state["force_reload_db"] = True
         if new_rows:
             latest = new_rows[-1]
-            sgn = "+" if latest["type"] == "income" else "-"
+            signed_amt = float(latest["amount"]) if latest["type"] == "income" else -float(latest["amount"])
             msg = (
-                f"Tự động đồng bộ {len(new_rows)} giao dịch mới: **{latest['description']}** "
-                f"({sgn}{format_vnd(latest['amount'])} → {cat_label(latest['category'], lang)})"
+                f"Đã đồng bộ {len(new_rows)} giao dịch mới: **{latest['description']}** "
+                f"({format_vnd(signed_amt, show_sign=True)} → {cat_label(latest['category'], lang)})"
                 if lang == "vi"
-                else f"Auto-synced {len(new_rows)} new transaction(s): **{latest['description']}** "
-                f"({sgn}{format_vnd(latest['amount'])} → {cat_label(latest['category'], lang)})"
+                else f"Synced {len(new_rows)} new transaction(s): **{latest['description']}** "
+                f"({format_vnd(signed_amt, show_sign=True)} → {cat_label(latest['category'], lang)})"
             )
             st.session_state["incoming_sync_toast"] = msg
         st.rerun(scope="app")
 
 
-# Boot embedded legal Webhook HTTP receiver & Email Bank Auto-Sync watcher once per process
 webhook_ok, _webhook_port = ensure_webhook_server_running()
 ensure_email_watcher_running()
 
@@ -147,41 +143,45 @@ _handle_google_oauth_callback()
 theme_mode: str = st.session_state["theme_mode"]
 lang: str = st.session_state["lang"]
 
-# Inject dynamic Light/Dark CSS (with high-contrast Dark Mode placeholders & white topbar icons!)
-inject_global_css(theme_mode)
-
-# Refresh active user record from SQLite if logged in
 user: dict | None = st.session_state.get("current_user")
 if user is not None:
     fresh_user = get_user_by_id(user["id"])
     if fresh_user is not None:
         user = fresh_user
         st.session_state["current_user"] = user
+    # Load per-user encrypted AI key & provider (isolates credentials across accounts)
+    if st.session_state.get("_loaded_ai_uid") != int(user["id"]):
+        ai_cfg = get_user_ai_config(int(user["id"]))
+        st.session_state["gemini_api_key"] = ai_cfg["api_key"] or os.getenv("GEMINI_API_KEY", "")
+        st.session_state["ai_provider"] = ai_cfg["provider"]
+        st.session_state["_loaded_ai_uid"] = int(user["id"])
 
-# 1. Row 1: Top Deep Navy Global Header Bar (Dynamic per-user profile chip — never hardcoded!)
-render_top_header(user=user, theme_mode=theme_mode, lang=lang)
+show_sidebar = bool(user is not None and user.get("onboarding_completed", False))
+inject_global_css(theme_mode, show_sidebar=show_sidebar)
 
 if st.session_state.get("oauth_error_msg"):
     st.error(st.session_state.pop("oauth_error_msg"))
 
 # ---------------------------------------------------------------------------
-# STATE A: Signed Out → Google Sign-In Gate
+# STATE A: Signed Out → Sign-In Gate
 # ---------------------------------------------------------------------------
 if user is None:
+    render_top_header(user=None, theme_mode=theme_mode, lang=lang)
     render_google_signin_screen(theme_mode=theme_mode, lang=lang)
-    render_floating_help_chat(lang=lang, api_key=str(st.session_state.get("gemini_api_key", "")))
+    render_floating_help_chat(lang=lang, api_key="", active_page="signin")
     st.stop()
 
 # ---------------------------------------------------------------------------
-# STATE B: First-Time Sign-In → Mandatory Personal Onboarding Form
+# STATE B: First-Time Sign-In → Mandatory Personal Onboarding
 # ---------------------------------------------------------------------------
 if not user.get("onboarding_completed", False):
+    render_top_header(user=user, theme_mode=theme_mode, lang=lang)
     render_onboarding_screen(user=user, theme_mode=theme_mode, lang=lang)
-    render_floating_help_chat(lang=lang, api_key=str(st.session_state.get("gemini_api_key", "")))
+    render_floating_help_chat(lang=lang, api_key="", active_page="onboarding")
     st.stop()
 
 # ---------------------------------------------------------------------------
-# STATE C: Authenticated & Onboarded → Full Personalized MoneyLens AI Workspace
+# STATE C: Authenticated & Onboarded → Full-Width Commercial Workspace
 # ---------------------------------------------------------------------------
 if st.session_state.get("incoming_sync_toast"):
     st.toast(st.session_state.pop("incoming_sync_toast"), icon=":material/sync:")
@@ -195,73 +195,132 @@ if "chat_messages" not in st.session_state:
         {
             "role": "assistant",
             "content": (
-                f"Xin chào **{disp_name}**! Mình là **MoneyLens AI** — trợ lý tài chính cá nhân dựa trực tiếp trên dữ liệu giao dịch thực tế của bạn.\n\n"
+                f"Xin chào **{disp_name}**! Mình là **CapyGo** — trợ lý tài chính cá nhân dựa trực tiếp trên dữ liệu giao dịch thực tế của bạn.\n\n"
                 "Bạn có thể bấm câu hỏi gợi ý bên trên hoặc hỏi tự nhiên, ví dụ:\n"
                 "- *\"Tôi tiêu nhiều nhất vào đâu?\"*\n"
                 "- *\"Nếu tháng sau tôi mua laptop 15 triệu thì sao?\"*"
                 if lang == "vi"
-                else f"Hello **{disp_name}**! I'm **MoneyLens AI** — your personal finance advisor grounded in your own live data."
+                else f"Hello **{disp_name}**! I'm **CapyGo** — your personal finance advisor grounded in your own live data."
             ),
             "chart": None,
-            "source": "MoneyLens AI",
+            "source": "CapyGo",
         }
     ]
 
-# Load active user's transactions from SQLite & keep sync signature current
-if st.session_state.get("force_reload_db", True) or "transactions_df" not in st.session_state:
+cur_db_sig = get_user_sync_signature(user["id"])
+if (
+    st.session_state.get("force_reload_db", True)
+    or "transactions_df" not in st.session_state
+    or st.session_state.get("db_sync_sig") != cur_db_sig
+):
     st.session_state["transactions_df"] = load_transactions_from_db(user_id=user["id"])
     st.session_state["db_sync_sig"] = get_user_sync_signature(user["id"])
     st.session_state["force_reload_db"] = False
 
 df = st.session_state["transactions_df"]
 avail_months = get_available_months(df)
-if not st.session_state.get("selected_month") or (
-    st.session_state["selected_month"] != "ALL" and st.session_state["selected_month"] not in avail_months
-):
+cur_sel_m = st.session_state.get("selected_month")
+if not cur_sel_m or (cur_sel_m not in ("ALL", "LAST3") and cur_sel_m not in avail_months):
     st.session_state["selected_month"] = avail_months[0] if avail_months else "ALL"
+
+pending_bill_sync = st.session_state.pop("pending_bill_sync_target", None)
+if pending_bill_sync:
+    target_ym = str(pending_bill_sync.get("year_month") or "")
+    if st.session_state.get("selected_month") not in ("ALL", "LAST3") and target_ym in avail_months:
+        st.session_state["selected_month"] = target_ym
+    st.session_state["sb_month_selector"] = st.session_state["selected_month"]
+    st.session_state["ov_period_mode"] = "all"
+    st.session_state["ov_search"] = ""
+    st.session_state.pop("ov_type_f", None)
+    st.session_state.pop("ov_cat_f", None)
+    st.session_state["ov_tx_page"] = 1
+    st.session_state["highlight_bill_tx_id"] = int(pending_bill_sync["tx_id"])
 
 selected_month: str = st.session_state["selected_month"]
 monthly_budget: int = int(st.session_state.get("monthly_budget", user["monthly_budget"]))
 active_page: str = st.session_state["active_page"]
 has_gemini = bool(str(st.session_state.get("gemini_api_key", "")).strip())
 
-# 2. Row 2: Horizontal Sub-Navigation Bar
-render_sub_navigation(
+# 1. Left Sidebar Navigation + Month Selector + User Preferences Popover
+render_sidebar_navigation(
+    user=user,
+    avail_months=avail_months,
+    selected_month=selected_month,
+    active_page=active_page,
+    theme_mode=theme_mode,
+    lang=lang,
+)
+
+# 2. Clean Commercial Top Header (Page Title | Sync Status Chip | 36px Refresh | + Ghi nhanh)
+render_top_header(
+    user=user,
+    theme_mode=theme_mode,
+    lang=lang,
     active_page=active_page,
     total_tx=len(df),
     selected_month=selected_month,
     has_gemini=has_gemini,
     webhook_ok=webhook_ok,
-    theme_mode=theme_mode,
-    lang=lang,
 )
 
-# 3. Row 3: 2-Column Workspace Layout (Left AI Capture & Real-Time Auto-Sync | Right Main Dashboard)
-left_col, main_col = st.columns([0.28, 0.72], gap="large")
+# 3. Full-Width Top-Level Page Content (NOT wrapped in st.columns/container so st.chat_input pins to bottom)
+if active_page == "overview":
+    page_overview.render(df, selected_month, float(monthly_budget), theme_mode=theme_mode, lang=lang, user=user)
+elif active_page == "spending":
+    page_spending.render(df, selected_month, float(monthly_budget), theme_mode=theme_mode, lang=lang, user=user)
+elif active_page == "forecast":
+    page_forecast.render(df, selected_month, float(monthly_budget), theme_mode=theme_mode, lang=lang, user=user)
+elif active_page == "advisor":
+    page_advisor.render(df, selected_month, float(monthly_budget), theme_mode=theme_mode, lang=lang, user=user)
+elif active_page == "settings":
+    page_settings.render(df, selected_month, float(monthly_budget), theme_mode=theme_mode, lang=lang, user=user)
+else:
+    page_overview.render(df, selected_month, float(monthly_budget), theme_mode=theme_mode, lang=lang, user=user)
 
-with left_col:
-    render_left_workspace_panel(
+# 4. Centralized Top-Level Dialog Dispatcher (Strictly 1 @st.dialog per run — zero dialog nesting!)
+if st.session_state.get("show_bank_preview_modal"):
+    render_bank_sync_preview_modal(user=user, theme_mode=theme_mode, lang=lang)
+elif st.session_state.get("show_quick_capture_modal"):
+    render_quick_capture_dialog(
         user=user,
-        df=df,
-        avail_months=avail_months,
-        selected_month=selected_month,
         monthly_budget=monthly_budget,
         theme_mode=theme_mode,
         lang=lang,
     )
+elif st.session_state.get("show_profile_modal"):
+    open_profile_dialog(user=user, lang=lang)
+elif st.session_state.get("active_bill_modal_tx") is not None and "id" in df.columns:
+    bill_tid = int(st.session_state["active_bill_modal_tx"])
+    match_df = df.loc[df["id"] == bill_tid]
+    if not match_df.empty and can_view_bill_for_row(match_df.iloc[0], user_id=int(user["id"])):
+        page_overview.render_bill_viewer_modal(
+            tx_row=match_df.iloc[0],
+            user_id=int(user["id"]),
+            theme_mode=theme_mode,
+            lang=lang,
+        )
+    else:
+        st.session_state.pop("active_bill_modal_tx", None)
+elif st.session_state.get("pending_delete_tx_id") is not None and "id" in df.columns:
+    del_tid = int(st.session_state["pending_delete_tx_id"])
+    del_match = df.loc[df["id"] == del_tid]
+    if not del_match.empty:
+        page_overview.render_delete_tx_confirm_modal(
+            tx_row=del_match.iloc[0],
+            user_id=int(user["id"]),
+            theme_mode=theme_mode,
+            lang=lang,
+        )
+    else:
+        st.session_state.pop("pending_delete_tx_id", None)
 
-with main_col:
-    if active_page == "overview":
-        page_overview.render(df, selected_month, float(monthly_budget), theme_mode=theme_mode, lang=lang, user=user)
-    elif active_page == "spending":
-        page_spending.render(df, selected_month, float(monthly_budget), theme_mode=theme_mode, lang=lang, user=user)
-    elif active_page == "forecast":
-        page_forecast.render(df, selected_month, float(monthly_budget), theme_mode=theme_mode, lang=lang, user=user)
-    elif active_page == "advisor":
-        page_advisor.render(df, selected_month, float(monthly_budget), theme_mode=theme_mode, lang=lang, user=user)
-
-# 4. Background 4-Second Live Bank Auto-Sync Fragment (Zero flicker when idle; auto-updates app when webhook hits!)
+# 5. Background 4-Second Live Sync Fragment (paused automatically while any dialog is open)
 _live_bank_sync_watcher(user["id"], lang)
 
-# 5. Bottom-Right Floating Circular AI Help Widget
-render_floating_help_chat(lang=lang, api_key=str(st.session_state.get("gemini_api_key", "")))
+# 6. Bottom-Right Floating Help Widget (automatically hidden on `advisor`)
+if active_page != "advisor":
+    render_floating_help_chat(
+        lang=lang,
+        api_key=str(st.session_state.get("gemini_api_key", "")),
+        active_page=active_page,
+    )

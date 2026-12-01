@@ -14,16 +14,17 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
-from statsmodels.tsa.holtwinters import SimpleExpSmoothing
+
+try:
+    from statsmodels.tsa.holtwinters import SimpleExpSmoothing
+except ImportError:  # pragma: no cover - graceful fallback when statsmodels is absent
+    SimpleExpSmoothing = None  # type: ignore[assignment]
 
 from src.analysis import detect_recurring_transactions, normalize_merchant_key
+from src.data_processing import compute_current_balance, is_dev_mode
+from src.formatting import format_daily_rate, format_vnd
 
 EXPENSE_CATEGORIES = ["Food", "Shopping", "Transport", "Bills", "Entertainment", "Other"]
-
-
-def _fmt_vnd_plain(amount: float) -> str:
-    sign = "-" if amount < 0 else ""
-    return f"{sign}{int(round(abs(amount))):,} ₫".replace(",", ".")
 
 
 def _fit_variable_daily_burn(daily_series: pd.Series) -> tuple[float, str, dict[str, float]]:
@@ -38,6 +39,16 @@ def _fit_variable_daily_burn(daily_series: pd.Series) -> tuple[float, str, dict[
     # Winsorize extreme one-time outlier spikes (>95th percentile) when estimating ongoing daily burn
     cap = float(clean.quantile(0.95))
     smoothed_input = clean.clip(upper=max(cap, float(clean.mean()) * 1.8))
+
+    if SimpleExpSmoothing is None:
+        avg = float(smoothed_input.mean())
+        mae = float(np.mean(np.abs(smoothed_input - avg)))
+        rmse = float(np.sqrt(np.mean((smoothed_input - avg) ** 2)))
+        return avg, "Moving Average Baseline", {
+            "mae_daily": round(mae),
+            "rmse_daily": round(rmse),
+            "history_days": int(len(clean)),
+        }
 
     try:
         with warnings.catch_warnings():
@@ -87,10 +98,9 @@ def forecast_cashflow(
     cur_ym = latest_date.strftime("%Y-%m")
     cur_month_df = df.loc[df["year_month"] == cur_ym].copy()
 
-    prior_balance = float(df.loc[df["year_month"] < cur_ym, "signed_amount"].sum())
     cur_month_income = float(cur_month_df.loc[cur_month_df["type"] == "income", "amount"].sum())
     cur_month_expense = float(cur_month_df.loc[cur_month_df["type"] == "expense", "amount"].sum())
-    current_balance = prior_balance + cur_month_income - cur_month_expense
+    current_balance = compute_current_balance(df)
 
     recurring_df = detect_recurring_transactions(df, fixed_expenses)
     recurring_keys = set(recurring_df["merchant"].map(normalize_merchant_key)) if not recurring_df.empty else set()
@@ -259,27 +269,41 @@ def forecast_cashflow(
         status_label = "Nguy cơ vượt ngân sách"
         status_variant = "danger"
     elif overrun_risk >= 45:
-        status_label = "Cần kiểm soát chi tiêu"
+        status_label = "Cần chú ý"
         status_variant = "warning"
     else:
-        status_label = "An toàn · On Track"
+        status_label = "Trong tầm kiểm soát"
         status_variant = "success"
 
     savings_vs_base_30d = float(timeline.iloc[-1]["scenario_balance"] - timeline.iloc[-1]["base_balance"])
 
+    if is_dev_mode():
+        first_point = (
+            f"Mô hình **{model_name}** ước tính tốc độ chi biến đổi khoảng **{format_daily_rate(base_daily_var)}** "
+            f"(sai số backtest MAE ~{format_daily_rate(backtest_metrics['mae_daily'])} trên {backtest_metrics['history_days']} ngày lịch sử)."
+        )
+    else:
+        first_point = (
+            f"Mức chi linh hoạt trung bình hiện khoảng **{format_daily_rate(base_daily_var)}** "
+            f"(dựa trên {backtest_metrics['history_days']} ngày dữ liệu gần nhất)."
+        )
+
     explanation_points = [
-        f"Mô hình **{model_name}** ước tính tốc độ chi biến đổi khoảng **{_fmt_vnd_plain(base_daily_var)}/ngày** (sai số backtest MAE ~{_fmt_vnd_plain(backtest_metrics['mae_daily'])}/ngày trên {backtest_metrics['history_days']} ngày lịch sử).",
-        f"Trong {remaining_eom_days} ngày còn lại của tháng {cur_ym}, tổng chi tháng dự kiến đạt **{_fmt_vnd_plain(proj_cur_month_expense_scen)}** so với hạn mức ngân sách **{_fmt_vnd_plain(monthly_budget)}**.",
-        f"Dự báo chi tiêu tháng tới khoảng **{_fmt_vnd_plain(next_month_expense_scen)}** (đã bao gồm **{_fmt_vnd_plain(recurring_monthly_scen)}** chi phí cố định & subscriptions).",
+        first_point,
+        f"Trong {remaining_eom_days} ngày còn lại của tháng {cur_ym[5:7]}/{cur_ym[:4]}, tổng chi tháng dự kiến đạt **{format_vnd(proj_cur_month_expense_scen)}** so với hạn mức ngân sách **{format_vnd(monthly_budget)}**.",
+        f"Dự báo chi tiêu tháng tới khoảng **{format_vnd(next_month_expense_scen)}** (đã bao gồm **{format_vnd(recurring_monthly_scen)}** chi phí cố định và gói định kỳ).",
     ]
     if extra_one_time_expense > 0:
         explanation_points.append(
-            f"Khoản dự kiến **{extra_expense_label} ({_fmt_vnd_plain(extra_one_time_expense)})** đưa số dư sau 30 ngày về mức **{_fmt_vnd_plain(float(timeline.iloc[-1]['scenario_balance']))}**."
+            f"Khoản dự kiến **{extra_expense_label} ({format_vnd(extra_one_time_expense)})** đưa số dư sau 30 ngày về mức **{format_vnd(float(timeline.iloc[-1]['scenario_balance']))}**."
         )
     elif savings_vs_base_30d > 50_000:
         explanation_points.append(
-            f"Kịch bản tối ưu hiện tại giúp bạn giữ lại thêm **{_fmt_vnd_plain(savings_vs_base_30d)}** trong 30 ngày tới!"
+            f"Kịch bản tối ưu hiện tại giúp bạn giữ lại thêm **{format_vnd(savings_vs_base_30d)}** trong 30 ngày tới!"
         )
+
+    monthly_wma = forecast_monthly_cashflow_wma(df)
+    category_fc_df = forecast_category_expenses(df)
 
     return {
         "latest_date": latest_date,
@@ -305,4 +329,148 @@ def forecast_cashflow(
         "explanation_points": explanation_points,
         "model_name": model_name,
         "backtest_metrics": backtest_metrics,
+        "monthly_wma_forecast": monthly_wma,
+        "category_forecast": category_fc_df,
     }
+
+
+def create_monthly_history(df: pd.DataFrame) -> pd.DataFrame:
+    """Build a continuous monthly (PeriodIndex) history of income, expense, and net_cashflow."""
+    if df is None or df.empty:
+        return pd.DataFrame(columns=["income", "expense", "net_cashflow"])
+
+    data = df.copy()
+    data["date"] = pd.to_datetime(data["date"], errors="coerce")
+    data["amount"] = pd.to_numeric(data["amount"], errors="coerce")
+    data["type"] = data["type"].fillna("").astype(str).str.strip().str.lower()
+    data = data.dropna(subset=["date", "amount"])
+    data = data[(data["amount"] > 0) & (data["type"].isin(["income", "expense"]))].copy()
+    if data.empty:
+        return pd.DataFrame(columns=["income", "expense", "net_cashflow"])
+
+    data["amount"] = data["amount"].astype(float)
+    data["month"] = data["date"].dt.to_period("M")
+    monthly = (
+        data.groupby(["month", "type"])["amount"]
+        .sum()
+        .unstack(fill_value=0.0)
+    )
+    for col in ("income", "expense"):
+        if col not in monthly.columns:
+            monthly[col] = 0.0
+    monthly = monthly[["income", "expense"]]
+
+    all_months = pd.period_range(
+        start=monthly.index.min(),
+        end=monthly.index.max(),
+        freq="M",
+    )
+    monthly = monthly.reindex(all_months, fill_value=0.0)
+    monthly["net_cashflow"] = monthly["income"] - monthly["expense"]
+    return monthly
+
+
+def weighted_moving_average(values: Any) -> float:
+    """Compute linearly weighted moving average (recent months carry higher weight), clamped >= 0."""
+    arr = np.asarray(values, dtype=float)
+    if len(arr) == 0:
+        return 0.0
+    weights = np.arange(1, len(arr) + 1, dtype=float)
+    prediction = float(np.average(arr, weights=weights))
+    return max(0.0, prediction)
+
+
+def _resolve_complete_history_end(df: pd.DataFrame) -> tuple[pd.Period, pd.Period]:
+    latest_ts = pd.Timestamp(pd.to_datetime(df["date"], errors="coerce").max())
+    latest_period = latest_ts.to_period("M")
+    latest_date = latest_ts.normalize()
+    month_end = latest_period.end_time.normalize()
+    history_end = latest_period if latest_date >= month_end else latest_period - 1
+    return latest_period, history_end
+
+
+def forecast_monthly_cashflow_wma(df: pd.DataFrame) -> dict[str, Any]:
+    """Forecast next month's income, expense, and net cashflow using 3-month Weighted Moving Average."""
+    monthly = create_monthly_history(df)
+    if monthly.empty:
+        return {
+            "forecast_month": "",
+            "predicted_income": 0.0,
+            "predicted_expense": 0.0,
+            "predicted_net_cashflow": 0.0,
+            "history_months_used": 0,
+            "warning": "No valid transaction data available for monthly forecast.",
+        }
+
+    latest_period, history_end = _resolve_complete_history_end(df)
+    history = monthly.loc[monthly.index <= history_end].tail(3)
+
+    warning: str | None = None
+    if history.empty:
+        history = monthly.tail(1)
+        warning = "Only partial-month data is available. Forecast may be unreliable."
+    elif len(history) < 3:
+        warning = f"Only {len(history)} complete month(s) available. More historical data is recommended."
+
+    predicted_income = weighted_moving_average(history["income"].values)
+    predicted_expense = weighted_moving_average(history["expense"].values)
+    predicted_net = predicted_income - predicted_expense
+    target_month = latest_period + 1
+
+    return {
+        "forecast_month": str(target_month),
+        "predicted_income": round(predicted_income, 2),
+        "predicted_expense": round(predicted_expense, 2),
+        "predicted_net_cashflow": round(predicted_net, 2),
+        "history_months_used": int(len(history)),
+        "warning": warning,
+    }
+
+
+def forecast_category_expenses(df: pd.DataFrame) -> pd.DataFrame:
+    """Forecast next month's spending per expense category via 3-month Weighted Moving Average."""
+    cols = ["category", "predicted_expense"]
+    if df is None or df.empty:
+        return pd.DataFrame(columns=cols)
+
+    data = df.copy()
+    data["date"] = pd.to_datetime(data["date"], errors="coerce")
+    data["amount"] = pd.to_numeric(data["amount"], errors="coerce")
+    data["type"] = data["type"].fillna("").astype(str).str.strip().str.lower()
+    data["category"] = data["category"].fillna("Other").astype(str).str.strip()
+    data = data.dropna(subset=["date", "amount"])
+    data = data[(data["amount"] > 0) & (data["type"] == "expense")].copy()
+    if data.empty:
+        return pd.DataFrame(columns=cols)
+
+    data["amount"] = data["amount"].astype(float)
+    data["month"] = data["date"].dt.to_period("M")
+    _, history_end = _resolve_complete_history_end(df)
+    complete_data = data.loc[data["month"] <= history_end]
+    if not complete_data.empty:
+        data = complete_data
+
+    monthly_category = (
+        data.groupby(["month", "category"])["amount"]
+        .sum()
+        .unstack(fill_value=0.0)
+    )
+    all_months = pd.period_range(
+        start=monthly_category.index.min(),
+        end=monthly_category.index.max(),
+        freq="M",
+    )
+    monthly_category = monthly_category.reindex(all_months, fill_value=0.0)
+    recent_history = monthly_category.tail(3)
+
+    predictions = [
+        {
+            "category": str(category),
+            "predicted_expense": round(weighted_moving_average(recent_history[category].values), 2),
+        }
+        for category in recent_history.columns
+    ]
+    result = pd.DataFrame(predictions, columns=cols)
+    if not result.empty:
+        result = result.sort_values("predicted_expense", ascending=False).reset_index(drop=True)
+    return result

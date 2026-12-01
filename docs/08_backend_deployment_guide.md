@@ -47,7 +47,7 @@ Sau đó khối sự thật đã xác minh này mới được nạp vào `gemin
 ### Cách kích hoạt Gemini API Key (2 cách)
 1. **Chạy cục bộ (`.env`):** Copy `.env.example` thành `.env` rồi điền `GEMINI_API_KEY=AIza...`.
 2. **Trực tiếp trên giao diện:** Mở mục **Cấu hình Gemini LLM API** ở thanh Sidebar và dán API Key (không lưu xuống disk).
-3. **Chế độ dự phòng (Zero-Cost Offline Fallback):** Nếu không nhập API Key hoặc phòng thi mất mạng, hệ thống tự chuyển mượt sang **MoneyLens Grounded Engine** và vẫn trả lời kèm biểu đồ Plotly bình thường.
+3. **Chế độ dự phòng (Zero-Cost Offline Fallback):** Nếu không nhập API Key hoặc phòng thi mất mạng, hệ thống tự chuyển mượt sang **CapyGo Grounded Engine** và vẫn trả lời kèm biểu đồ Plotly bình thường.
 
 ---
 

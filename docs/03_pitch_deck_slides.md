@@ -1,4 +1,4 @@
-# 03. Nội dung Slide Thuyết Trình (Pitch Deck — 10 Slides) — MoneyLens AI
+# 03. Nội dung Slide Thuyết Trình (Pitch Deck — 10 Slides) — CapyGo
 
 > **Phụ trách:** Member 1 — Product & Frontend (`Product Owner`)  
 > **Thời lượng chuẩn:** 5 phút thuyết trình + 3 phút Live Demo (tổng 8 phút) hoặc rút gọn 5 phút trọn gói.
@@ -6,12 +6,12 @@
 ---
 
 ## Slide 1 — Trang bìa (Title Slide)
-- **Tiêu đề lớn:** **MoneyLens AI**
+- **Tiêu đề lớn:** **CapyGo**
 - **Tagline:** *Your money, understood. Your future, predicted.*
 - **Phụ đề:** Trợ lý tài chính cá nhân ứng dụng AI giúp sinh viên & người trẻ nhìn thấu chi tiêu và dự báo dòng tiền.
 - **Visual:** Mockup màn hình `Financial Forecast` & logo kính lúp `🔎` trên nền gradient Indigo → Sky.
 - **Speaker Note (Member 1 — 15s):**  
-  *"Xin chào Ban Giám Khảo! Có bao giờ các bạn sinh viên ở cuối tháng mở app ngân hàng và tự hỏi: 'Ủa, lương và tiền trợ cấp đi đâu hết rồi?' Đó chính là lý do nhóm chúng em tạo ra **MoneyLens AI** — thấu kính AI giúp bạn không chỉ biết tiền đã đi đâu, mà còn dự báo tương lai tài chính của chính mình."*
+  *"Xin chào Ban Giám Khảo! Có bao giờ các bạn sinh viên ở cuối tháng mở app ngân hàng và tự hỏi: 'Ủa, lương và tiền trợ cấp đi đâu hết rồi?' Đó chính là lý do nhóm chúng em tạo ra **CapyGo** — thấu kính AI giúp bạn không chỉ biết tiền đã đi đâu, mà còn dự báo tương lai tài chính của chính mình."*
 
 ---
 
@@ -27,12 +27,12 @@
 
 ---
 
-## Slide 3 — Giải pháp: MoneyLens AI
+## Slide 3 — Giải pháp: CapyGo
 - **Headline:** Một file CSV. 5 giây phân tích. Nhìn thấu hiện tại & dự báo tương lai.
 - **2 trụ cột giá trị:**
   - **🔎 Lens (Nhìn thấu):** Gom toàn bộ giao dịch vào một dashboard trực quan, tự phân loại danh mục, bóc tách chi phí định kỳ & giao dịch bất thường.
   - **✨ AI (Hiểu & Dự báo):** Dự báo số dư cuối tháng, mô phỏng kịch bản chi tiêu (*What-If*) và trò chuyện hỏi đáp trực tiếp trên số liệu thật.
-- **Visual:** Sơ đồ 5 bước User Journey (`Upload CSV` → `AI Understands` → `Discover Patterns` → `Predict Future` → `Ask MoneyLens`).
+- **Visual:** Sơ đồ 5 bước User Journey (`Upload CSV` → `AI Understands` → `Discover Patterns` → `Predict Future` → `Ask CapyGo`).
 
 ---
 
@@ -67,7 +67,7 @@
 ---
 
 ## Slide 7 — LIVE DEMO (Điểm sáng ăn điểm tuyệt đối!)
-- **Headline:** Trải nghiệm trực tiếp **MoneyLens AI**
+- **Headline:** Trải nghiệm trực tiếp **CapyGo**
 - **On-slide checklist ngắn gọn (3 kịch bản demo):**
   1. Tải file CSV có dòng trống danh mục → Tự phân loại tức thì.
   2. Soi bất thường `Tai nghe Sony 2.65tr` & các gói `Spotify/Netflix`.
@@ -95,7 +95,7 @@
 ---
 
 ## Slide 10 — Cảm ơn & Hỏi Đáp (Q&A)
-- **Headline:** **MoneyLens AI** — *Your money, understood. Your future, predicted.*
+- **Headline:** **CapyGo** — *Your money, understood. Your future, predicted.*
 - **Thông tin nhóm:**
   - Member 1 — Product & Frontend (`Product Owner`)
   - Member 2 — Data & AI (`AI Owner`)
@@ -112,8 +112,8 @@
    **Trả lời:** Không! Kiến trúc của nhóm tách bạch **tầng tính toán bằng Python/Pandas** (tính chính xác tổng chi, tỷ lệ %, số dư dự báo bằng công thức) rồi mới đưa số liệu thật đó vào AI diễn giải. Nhờ vậy số VND luôn chính xác 100%.
 3. **BGK:** *"Nếu file CSV người dùng tải lên để trống cột `category` hoặc ghi số tiền âm thì sao?"*  
    **Trả lời:** Hệ thống đã được kiểm thử cho các tình huống này: số tiền âm tự chuẩn hóa sang dương kèm thông báo minh bạch, còn mọi dòng trống `category` sẽ được gắn cờ và tự động phân loại (hiển thị biểu tượng `✨`).
-4. **BGK:** *"Điểm khác biệt của MoneyLens AI so với MoneyLover hay Sổ Thu Chi MISA?"*  
-   **Trả lời:** Các app truyền thống thiên về **ghi chép quá khứ** (và đòi nhập tay mỗi ngày khiến sinh viên dễ bỏ cuộc). MoneyLens AI tập trung vào **phân tích tự động từ lịch sử + dự báo tương lai 30 ngày + mô phỏng kịch bản What-If + hỏi đáp ngôn ngữ tự nhiên**.
+4. **BGK:** *"Điểm khác biệt của CapyGo so với MoneyLover hay Sổ Thu Chi MISA?"*  
+   **Trả lời:** Các app truyền thống thiên về **ghi chép quá khứ** (và đòi nhập tay mỗi ngày khiến sinh viên dễ bỏ cuộc). CapyGo tập trung vào **phân tích tự động từ lịch sử + dự báo tương lai 30 ngày + mô phỏng kịch bản What-If + hỏi đáp ngôn ngữ tự nhiên**.
 5. **BGK:** *"Nếu mới có dữ liệu 1 tháng thì dự báo có chính xác không?"*  
    **Trả lời:** Hệ thống vẫn tính được tốc độ chi tiêu hàng ngày (`daily burn rate`) của tháng đó để ước lượng cuối tháng, đồng thời hiển thị khoảng tin cậy dự báo. Khi người dùng có từ 2–3 tháng trở lên, độ chính xác nhận diện chi định kỳ và xu hướng tăng giảm sẽ càng cao.
 6. **BGK:** *"Nhóm phân công công việc thế nào để không bị chồng chéo?"*  

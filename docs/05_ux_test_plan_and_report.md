@@ -1,4 +1,4 @@
-# 05. Kế hoạch & Báo cáo Kiểm thử Trải nghiệm Người dùng (UX Test Plan & QA Report) — MoneyLens AI
+# 05. Kế hoạch & Báo cáo Kiểm thử Trải nghiệm Người dùng (UX Test Plan & QA Report) — CapyGo
 
 > **Phụ trách:** Member 1 — Product & Frontend (`Product Owner`)  
 > **Ngày thực hiện kiểm thử:** 21/11/2026  

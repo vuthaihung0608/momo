@@ -1,4 +1,4 @@
-"""Screen 3 – Financial Forecast (Dual Theme, VI/EN, Statsmodels SES & Interactive What-If Simulator)."""
+"""Screen 3 – Financial Forecast (Dual Theme, VI/EN, 30-Day Projection & Scenario Simulator)."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
+from src.data_processing import is_dev_mode
 from ui.components import (
     render_ai_banner,
     render_alert_item,
@@ -16,8 +17,17 @@ from ui.components import (
     render_section_header,
 )
 from ui.i18n import cat_label, t
+from ui.layout import open_quick_capture_modal
 from ui.service_adapter import forecast_cashflow, load_fixed_expenses
-from ui.theme import apply_plotly_theme, format_vnd, get_palette
+from ui.theme import (
+    apply_date_axis,
+    apply_plotly_theme,
+    apply_vnd_axis,
+    format_daily_rate,
+    format_date,
+    format_vnd,
+    get_palette,
+)
 
 
 def render(
@@ -28,6 +38,7 @@ def render(
     lang: str = "vi",
     user: dict | None = None,
 ) -> None:
+    _ = selected_month
     p = get_palette(theme_mode)
 
     for k, default in (
@@ -36,7 +47,7 @@ def render(
         ("scen_cut_ent", 0),
         ("scen_cancel_subs", False),
         ("scen_extra_cost", 0),
-        ("scen_extra_name", "Mua laptop mới"),
+        ("scen_extra_name", "Mua máy tính mới"),
     ):
         if k not in st.session_state:
             st.session_state[k] = default
@@ -51,7 +62,19 @@ def render(
     )
 
     if df.empty:
-        st.info("Chưa có dữ liệu để chạy dự báo." if lang == "vi" else "No data available for forecasting.")
+        with st.container(border=True):
+            st.info(
+                "Chưa có dữ liệu giao dịch để chạy dự báo. Hãy bấm **+ Ghi nhanh** để bắt đầu ghi nhận thu chi!"
+                if lang == "vi"
+                else "No transactions yet for forecasting. Click **+ Quick Log** to record your first transaction!"
+            )
+            if st.button(
+                t("quick_capture_cta", lang),
+                type="primary",
+                key="fc_empty_quick_capture_btn",
+            ):
+                open_quick_capture_modal("quick")
+                st.rerun()
         return
 
     fixed_expenses = load_fixed_expenses(user["id"]) if user else []
@@ -77,7 +100,7 @@ def render(
             icon_bg=p["success_soft"] if forecast["eom_scenario_balance"] >= 0 else p["danger_soft"],
             pill_text=forecast["status_label"],
             pill_variant=forecast["status_variant"],
-            footer_note=forecast["eom_date"].strftime("%d/%m/%Y"),
+            footer_note=format_date(forecast["eom_date"]),
             sparkline="up" if forecast["eom_scenario_balance"] >= 0 else "down",
         )
     with k2:
@@ -87,22 +110,27 @@ def render(
             icon_name="calendar",
             icon_color=p["primary"],
             icon_bg=p["primary_soft"],
-            pill_text=f"{format_vnd(forecast['adj_daily_var'], compact=True)}/day",
+            pill_text=format_daily_rate(forecast["adj_daily_var"], lang=lang),
             pill_variant="primary",
-            footer_note=f"Base: {format_vnd(forecast['next_month_expense_base'], compact=True)}",
+            footer_note=f"{t('base_lbl', lang)}: {format_vnd(forecast['next_month_expense_base'], compact=True)}",
         )
     with k3:
         risk = int(forecast["overrun_risk"])
         rv = "danger" if risk >= 75 else ("warning" if risk >= 45 else "success")
+        risk_pill = (
+            t("status_high_risk", lang)
+            if risk >= 75
+            else (t("status_watch", lang) if risk >= 45 else t("status_on_track", lang))
+        )
         render_kpi_card(
             label=t("kpi_risk", lang),
             value=f"{risk}%",
             icon_name="alert_triangle",
             icon_color=p[rv],
             icon_bg=p[f"{rv}_soft"],
-            pill_text=("Rủi ro cao" if lang == "vi" else "High Risk") if risk >= 75 else ("Cần chú ý" if risk >= 45 else "On Track"),
+            pill_text=risk_pill,
             pill_variant=rv,
-            footer_note=format_vnd(monthly_budget, compact=True),
+            footer_note=f"{t('budget_lbl', lang)}: {format_vnd(monthly_budget, compact=True)}",
         )
     with k4:
         bills_df = forecast["upcoming_bills"]
@@ -112,9 +140,9 @@ def render(
             icon_name="receipt",
             icon_color=p["warning"],
             icon_bg=p["warning_soft"],
-            pill_text=f"{len(bills_df)} bills / 30d",
+            pill_text=f"{len(bills_df)} {t('upcoming_bills_unit', lang)}",
             pill_variant="warning",
-            footer_note="Auto-deducted",
+            footer_note=t("auto_deducted", lang),
         )
 
     st.markdown("<div style='height:12px;'></div>", unsafe_allow_html=True)
@@ -123,9 +151,19 @@ def render(
     with col_chart:
         with st.container(border=True):
             bt = forecast.get("backtest_metrics", {})
+            dev_active = is_dev_mode()
+            chart_caption = (
+                f"{forecast.get('model_name', '')} · Backtest MAE ~{format_daily_rate(bt.get('mae_daily', 0), lang=lang)}"
+                if dev_active
+                else (
+                    "Ước tính số dư dựa trên nhịp thu chi thực tế và lịch khoản chi định kỳ."
+                    if lang == "vi"
+                    else "Projected balance grounded in daily spending pace and scheduled bills."
+                )
+            )
             render_section_header(
                 "Biểu đồ dự báo số dư dòng tiền (30 ngày)" if lang == "vi" else "Projected Cash Balance (30 Days)",
-                f"{forecast.get('model_name', 'Statsmodels SES')} · Backtest MAE ~{format_vnd(bt.get('mae_daily', 0))}/day",
+                chart_caption,
                 icon_name="trending_up",
                 theme_mode=theme_mode,
             )
@@ -144,45 +182,121 @@ def render(
                 go.Scatter(
                     x=pd.concat([fut_c["date"], fut_c["date"][::-1]]),
                     y=pd.concat([fut_c["upper_band"], fut_c["lower_band"][::-1]]),
-                    fill="toself", fillcolor="rgba(37, 99, 235, 0.08)",
-                    line=dict(color="rgba(0,0,0,0)"), hoverinfo="skip", name="90% CI",
+                    fill="toself",
+                    fillcolor="rgba(216, 27, 96, 0.10)",
+                    line=dict(color="rgba(0,0,0,0)"),
+                    hoverinfo="skip",
+                    showlegend=dev_active,
+                    name="Khoảng dự kiến (90% CI)" if dev_active else "",
                 )
             )
+
+            hist_cd = [[format_date(d), format_vnd(v)] for d, v in zip(hist["date"], hist["base_balance"])]
             fig.add_trace(
                 go.Scatter(
-                    x=hist["date"], y=hist["base_balance"], mode="lines",
-                    name="Lịch sử" if lang == "vi" else "History",
-                    line=dict(color=p["success"], width=2.4), fill="tozeroy",
+                    x=hist["date"],
+                    y=hist["base_balance"],
+                    customdata=hist_cd,
+                    mode="lines",
+                    name=t("history_lbl", lang),
+                    line=dict(color=p["success"], width=2.4),
+                    fill="tozeroy",
                     fillcolor="rgba(16, 185, 129, 0.18)",
+                    hovertemplate=f"<b>%{{customdata[0]}}</b><br>{t('history_lbl', lang)}: %{{customdata[1]}}<extra></extra>",
                 )
             )
-            fig.add_trace(go.Scatter(x=fut_c["date"], y=pos_y, mode="lines", line=dict(width=0), fill="tozeroy", fillcolor="rgba(16, 185, 129, 0.25)", hoverinfo="skip", showlegend=False))
-            if (neg_y < 0).any():
-                fig.add_trace(go.Scatter(x=fut_c["date"], y=neg_y, mode="lines", line=dict(width=0), fill="tozeroy", fillcolor="rgba(239, 68, 68, 0.35)", hoverinfo="skip", name="Deficit (<0)"))
             fig.add_trace(
                 go.Scatter(
-                    x=fut_c["date"], y=fut_c["scenario_balance"], mode="lines",
-                    name="Dự báo" if lang == "vi" else "Forecast",
+                    x=fut_c["date"],
+                    y=pos_y,
+                    mode="lines",
+                    line=dict(width=0),
+                    fill="tozeroy",
+                    fillcolor="rgba(16, 185, 129, 0.25)",
+                    hoverinfo="skip",
+                    showlegend=False,
+                )
+            )
+            if (neg_y < 0).any():
+                fig.add_trace(
+                    go.Scatter(
+                        x=fut_c["date"],
+                        y=neg_y,
+                        mode="lines",
+                        line=dict(width=0),
+                        fill="tozeroy",
+                        fillcolor="rgba(239, 68, 68, 0.35)",
+                        hoverinfo="skip",
+                        name=t("deficit_lbl", lang),
+                    )
+                )
+
+            fut_cd = [[format_date(d), format_vnd(v)] for d, v in zip(fut_c["date"], fut_c["scenario_balance"])]
+            fig.add_trace(
+                go.Scatter(
+                    x=fut_c["date"],
+                    y=fut_c["scenario_balance"],
+                    customdata=fut_cd,
+                    mode="lines",
+                    name=t("forecast_lbl", lang),
                     line=dict(color=p["ink"], width=2.6),
+                    hovertemplate=f"<b>%{{customdata[0]}}</b><br>{t('forecast_lbl', lang)}: %{{customdata[1]}}<extra></extra>",
                 )
             )
 
             scen_active = (
-                st.session_state["scen_cut_food"] > 0 or st.session_state["scen_cut_shopping"] > 0
-                or st.session_state["scen_cut_ent"] > 0 or st.session_state["scen_cancel_subs"]
+                st.session_state["scen_cut_food"] > 0
+                or st.session_state["scen_cut_shopping"] > 0
+                or st.session_state["scen_cut_ent"] > 0
+                or st.session_state["scen_cancel_subs"]
                 or st.session_state["scen_extra_cost"] > 0
             )
             if scen_active:
-                fig.add_trace(go.Scatter(x=fut_c["date"], y=fut_c["base_balance"], mode="lines", name="Base", line=dict(color="#94A3B8", width=2, dash="dot")))
+                base_cd = [[format_date(d), format_vnd(v)] for d, v in zip(fut_c["date"], fut_c["base_balance"])]
+                fig.add_trace(
+                    go.Scatter(
+                        x=fut_c["date"],
+                        y=fut_c["base_balance"],
+                        customdata=base_cd,
+                        mode="lines",
+                        name=t("base_lbl", lang),
+                        line=dict(color="#94A3B8", width=2, dash="dot"),
+                        hovertemplate=f"<b>%{{customdata[0]}}</b><br>{t('base_lbl', lang)}: %{{customdata[1]}}<extra></extra>",
+                    )
+                )
 
             fig.add_hline(y=0, line_color="#94A3B8", line_width=1.2)
             today_iso = pd.Timestamp(today_dt).strftime("%Y-%m-%d")
-            fig.add_shape(type="line", x0=today_iso, x1=today_iso, y0=0, y1=1, xref="x", yref="paper", line=dict(color=p["primary"], width=1.6, dash="dash"))
-            fig.add_annotation(x=today_iso, y=1.04, xref="x", yref="paper", text=f"<b>{'Hôm nay' if lang == 'vi' else 'Today'} ({pd.Timestamp(today_dt).strftime('%d/%m')})</b>", showarrow=False, font=dict(size=11, color=p["primary"]))
+            fig.add_shape(
+                type="line",
+                x0=today_iso,
+                x1=today_iso,
+                y0=0,
+                y1=1,
+                xref="x",
+                yref="paper",
+                line=dict(color=p["primary"], width=1.6, dash="dash"),
+            )
+            fig.add_annotation(
+                x=today_iso,
+                y=1.04,
+                xref="x",
+                yref="paper",
+                text=f"<b>{t('today_lbl', lang)} ({format_date(today_dt)})</b>",
+                showarrow=False,
+                font=dict(size=11, color=p["primary"]),
+            )
 
+            all_band_vals = (
+                tl["base_balance"].tolist()
+                + tl["scenario_balance"].tolist()
+                + fut_c["upper_band"].tolist()
+                + fut_c["lower_band"].tolist()
+            )
             apply_plotly_theme(fig, height=340, theme_mode=theme_mode)
-            fig.update_yaxes(tickformat=",.0f")
-            st.plotly_chart(fig, config={"displayModeBar": False})
+            apply_date_axis(fig, tl["date"])
+            apply_vnd_axis(fig, all_band_vals, axis="y")
+            st.plotly_chart(fig, theme=None, config={"displayModeBar": False})
 
         bullets_html = "".join(f"<li style='margin-bottom:4px;'>{pt}</li>" for pt in forecast["explanation_points"])
         bullets_html = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", bullets_html)
@@ -195,7 +309,12 @@ def render(
 
     with col_lab:
         with st.container(border=True):
-            render_section_header("What-If Simulator", "Mô phỏng cắt giảm hoặc khoản mua lớn." if lang == "vi" else "Simulate spending cuts or big purchases.", icon_name="target", theme_mode=theme_mode)
+            render_section_header(
+                t("what_if_title", lang),
+                t("what_if_sub", lang),
+                icon_name="target",
+                theme_mode=theme_mode,
+            )
             p1, p2, p3 = st.columns(3)
             with p1:
                 if st.button("Tiết kiệm" if lang == "vi" else "Save", icon=":material/savings:", key="fc_p_save", width="stretch"):
@@ -206,16 +325,16 @@ def render(
                     st.session_state["scen_extra_cost"] = 0
                     st.rerun()
             with p2:
-                if st.button("Laptop 15tr", icon=":material/laptop_mac:", key="fc_p_lap", width="stretch"):
+                if st.button("Mua máy 15tr" if lang == "vi" else "15M Purchase", icon=":material/laptop_mac:", key="fc_p_lap", width="stretch"):
                     st.session_state["scen_cut_food"] = 0
                     st.session_state["scen_cut_shopping"] = 0
                     st.session_state["scen_cut_ent"] = 0
                     st.session_state["scen_cancel_subs"] = False
                     st.session_state["scen_extra_cost"] = 15_000_000
-                    st.session_state["scen_extra_name"] = "Mua Laptop 15 triệu"
+                    st.session_state["scen_extra_name"] = "Mua máy tính 15 triệu"
                     st.rerun()
             with p3:
-                if st.button("Mặc định" if lang == "vi" else "Reset", icon=":material/restart_alt:", key="fc_p_rst", width="stretch"):
+                if st.button("Đặt lại" if lang == "vi" else "Reset", icon=":material/restart_alt:", key="fc_p_rst", width="stretch"):
                     st.session_state["scen_cut_food"] = 0
                     st.session_state["scen_cut_shopping"] = 0
                     st.session_state["scen_cut_ent"] = 0
@@ -226,21 +345,22 @@ def render(
             st.slider("Giảm Ăn uống (%)" if lang == "vi" else "Cut Food (%)", 0, 50, key="scen_cut_food", step=5)
             st.slider("Giảm Mua sắm (%)" if lang == "vi" else "Cut Shopping (%)", 0, 70, key="scen_cut_shopping", step=5)
             st.slider("Giảm Giải trí (%)" if lang == "vi" else "Cut Entertainment (%)", 0, 60, key="scen_cut_ent", step=5)
-            st.toggle("Tạm hủy gói định kỳ (Spotify, Netflix...)" if lang == "vi" else "Pause Entertainment Subs", key="scen_cancel_subs")
+            st.toggle("Tạm hủy gói giải trí định kỳ" if lang == "vi" else "Pause Entertainment Subscriptions", key="scen_cancel_subs")
             st.divider()
             st.text_input("Khoản mua lớn dự kiến" if lang == "vi" else "Planned Purchase", key="scen_extra_name")
-            st.number_input("Số tiền (VND)" if lang == "vi" else "Amount (VND)", min_value=0, max_value=100_000_000, step=500_000, key="scen_extra_cost")
+            st.number_input("Số tiền (đ)" if lang == "vi" else "Amount (VND)", min_value=0, max_value=100_000_000, step=500_000, key="scen_extra_cost")
 
             d30 = forecast["savings_vs_base_30d"]
             dc = p["success_dark"] if d30 >= 0 else p["danger_dark"]
             dbg = p["success_soft"] if d30 >= 0 else p["danger_soft"]
             dbd = p["success_border"] if d30 >= 0 else p["danger_border"]
+            after_lbl = "Số dư sau 30 ngày" if lang == "vi" else "Balance after 30 days"
             st.markdown(
                 f"""
                 <div style="background:{dbg};border:1px solid {dbd};border-radius:12px;padding:12px 14px;margin-top:8px;">
                     <div style="font-size:0.76rem;font-weight:600;color:{p['ink_secondary']};">{'Tác động sau 30 ngày' if lang == 'vi' else '30-Day Scenario Impact'}</div>
-                    <div class="ml-num" style="font-size:1.22rem;font-weight:700;color:{dc};margin-top:2px;">{format_vnd(d30, show_sign=True)}</div>
-                    <div style="font-size:0.75rem;color:{p['muted']};margin-top:3px;">30d: <strong>{format_vnd(forecast['balance_30d_scenario'])}</strong></div>
+                    <div class="ml-num" style="font-size:1.22rem;font-weight:700;color:{dc};margin-top:2px;">{html.escape(format_vnd(d30, show_sign=True))}</div>
+                    <div style="font-size:0.75rem;color:{p['muted']};margin-top:3px;">{html.escape(after_lbl)}: <strong>{html.escape(format_vnd(forecast['balance_30d_scenario']))}</strong></div>
                 </div>
                 """,
                 unsafe_allow_html=True,
@@ -250,18 +370,73 @@ def render(
         render_section_header("Lịch hóa đơn định kỳ sắp tới (30 ngày)" if lang == "vi" else "Upcoming Recurring Bills (30 Days)", "", icon_name="calendar", theme_mode=theme_mode)
         bills_df = forecast["upcoming_bills"]
         if bills_df.empty:
-            st.info("Chưa có hóa đơn dự kiến.")
+            st.info("Chưa có hóa đơn dự kiến." if lang == "vi" else "No upcoming bills scheduled.")
         else:
             bc1, bc2 = st.columns(2)
             for idx, r in bills_df.iterrows():
                 col = bc1 if idx % 2 == 0 else bc2
-                due = pd.Timestamp(r["due_date"]).strftime("%d/%m/%Y")
+                due = format_date(r["due_date"])
                 with col:
                     render_alert_item(
                         title=str(r["merchant"]),
                         subtitle=f"{due} · {cat_label(r['category'], lang)}",
                         amount_str=format_vnd(r["amount"]),
-                        badge_text="Subscription" if r["is_subscription"] else ("Cố định" if lang == "vi" else "Fixed"),
+                        badge_text=t("subscription_lbl", lang) if r["is_subscription"] else ("Cố định" if lang == "vi" else "Fixed"),
                         variant="warning" if r["is_subscription"] else "primary",
                         theme_mode=theme_mode,
                     )
+
+    cat_fc_df = forecast.get("category_forecast")
+    wma_fc = forecast.get("monthly_wma_forecast") or {}
+    if isinstance(cat_fc_df, pd.DataFrame) and not cat_fc_df.empty:
+        st.markdown("<div style='height:12px;'></div>", unsafe_allow_html=True)
+        with st.container(border=True):
+            fc_month_lbl = wma_fc.get("forecast_month") or ("tháng tới" if lang == "vi" else "next month")
+            months_used = int(wma_fc.get("history_months_used", 0))
+            sub_txt = (
+                f"Dự báo Weighted Moving Average cho {fc_month_lbl} (dựa trên {months_used} tháng hoàn chỉnh gần nhất)"
+                if lang == "vi"
+                else f"Weighted Moving Average forecast for {fc_month_lbl} (based on last {months_used} complete month(s))"
+            )
+            render_section_header(
+                "Dự báo chi tiêu theo danh mục" if lang == "vi" else "Predicted Expense by Category",
+                sub_txt,
+                icon_name="pie_chart",
+                theme_mode=theme_mode,
+            )
+            wm1, wm2, wm3 = st.columns(3)
+            wm1.metric(
+                "Thu dự kiến (WMA)" if lang == "vi" else "Predicted Income (WMA)",
+                format_vnd(wma_fc.get("predicted_income", 0.0)),
+            )
+            wm2.metric(
+                "Chi dự kiến (WMA)" if lang == "vi" else "Predicted Expense (WMA)",
+                format_vnd(wma_fc.get("predicted_expense", 0.0)),
+            )
+            wm3.metric(
+                "Dòng tiền ròng dự kiến" if lang == "vi" else "Predicted Net Cashflow",
+                format_vnd(wma_fc.get("predicted_net_cashflow", 0.0), show_sign=True),
+            )
+            if wma_fc.get("warning"):
+                st.caption(f"⚠️ {wma_fc['warning']}")
+
+            total_cat_fc = float(cat_fc_df["predicted_expense"].sum())
+            rows_html = []
+            for _, row in cat_fc_df.iterrows():
+                cat_name = html.escape(cat_label(str(row["category"]), lang))
+                pred_val = float(row["predicted_expense"])
+                share_pct = (pred_val / total_cat_fc * 100.0) if total_cat_fc > 0 else 0.0
+                bar_w = max(2.0, min(100.0, share_pct))
+                rows_html.append(
+                    f"<div style='padding:10px 12px;border:1px solid {p['border']};border-radius:10px;background:{p['surface_alt']};margin-bottom:8px;'>"
+                    f"<div style='display:flex;justify-content:space-between;align-items:center;gap:8px;'>"
+                    f"<span style='font-weight:600;color:{p['ink']};font-size:0.9rem;'>{cat_name}</span>"
+                    f"<span class='ml-num' style='font-weight:700;color:{p['primary']};font-size:0.92rem;'>{html.escape(format_vnd(pred_val))} "
+                    f"<span style='font-weight:500;color:{p['muted']};font-size:0.8rem;'>({share_pct:.1f}%)</span></span>"
+                    f"</div>"
+                    f"<div style='height:6px;border-radius:999px;background:{p['border']};margin-top:6px;overflow:hidden;'>"
+                    f"<div style='height:100%;width:{bar_w:.1f}%;background:{p['primary']};border-radius:999px;'></div>"
+                    f"</div>"
+                    f"</div>"
+                )
+            st.markdown("".join(rows_html), unsafe_allow_html=True)

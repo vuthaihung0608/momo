@@ -1,8 +1,8 @@
-# MoneyLens AI
+# CapyGo
 
-> **Your money, understood. Your future, predicted.**
+> **Chi tiêu thông thái, tâm thái thảnh thơi · Spend smart, stay chill.**
 
-Trợ lý tài chính cá nhân ứng dụng **AI & Machine Learning** dành cho sinh viên và người trẻ mới đi làm — tổng hợp giao dịch phân mảnh qua file CSV chuẩn 5 cột, lưu trữ bền vững bằng **SQLite**, tự động phân loại giao dịch bằng **Scikit-learn (92.6% 5-Fold CV Accuracy)**, phát hiện bất thường/định kỳ/rò rỉ chi nhỏ, dự báo dòng tiền 30 ngày bằng **Statsmodels** kèm **What-If Simulator**, và hỏi đáp trực tiếp bằng **Google Gemini 2.5 Flash LLM**.
+**CapyGo** là ứng dụng quản lý tài chính cá nhân ứng dụng **AI & Machine Learning** dành cho sinh viên và người trẻ mới đi làm — tổng hợp giao dịch đa nguồn (Ghi nhanh tự nhiên, Quét hóa đơn AI, Đồng bộ Email ngân hàng), lưu trữ bền vững bằng **SQLite**, tự động phân loại giao dịch bằng **Scikit-learn (92.6% 5-Fold CV Accuracy)**, phát hiện bất thường/định kỳ/rò rỉ chi nhỏ, dự báo dòng tiền 30 ngày bằng **Statsmodels** kèm **What-If Simulator**, và tư vấn trực tiếp bằng **Google Gemini / Đa nền tảng LLM**.
 
 ---
 

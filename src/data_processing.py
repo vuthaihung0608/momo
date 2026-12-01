@@ -8,13 +8,17 @@ from __future__ import annotations
 
 import hashlib
 import io
+import json
+import os
 import re
 import secrets
 import sqlite3
-from datetime import datetime
+import uuid
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
+from cryptography.fernet import Fernet
 import numpy as np
 import pandas as pd
 
@@ -56,6 +60,41 @@ CATEGORY_ALIASES: dict[str, str] = {
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DB_PATH = PROJECT_ROOT / "data" / "moneylens.db"
 SEED_DATA_PATH = PROJECT_ROOT / "data" / "sample_transactions.csv"
+FERNET_KEY_PATH = PROJECT_ROOT / "data" / ".email_sync.key"
+MAX_BILL_IMAGE_BYTES = 8 * 1024 * 1024
+
+
+def is_dev_mode() -> bool:
+    """Return True strictly when `MONEYLENS_DEV=1` is set in the environment (default OFF)."""
+    return os.getenv("MONEYLENS_DEV", "0").strip() == "1"
+
+
+def _get_shared_fernet() -> Fernet:
+    FERNET_KEY_PATH.parent.mkdir(parents=True, exist_ok=True)
+    if FERNET_KEY_PATH.exists():
+        key = FERNET_KEY_PATH.read_bytes().strip()
+    else:
+        key = Fernet.generate_key()
+        FERNET_KEY_PATH.write_bytes(key)
+    return Fernet(key)
+
+
+def encrypt_secret(raw_secret: str) -> str:
+    """Encrypt sensitive credentials (Email App Password, per-user AI API Key) via local Fernet."""
+    clean = str(raw_secret or "").strip()
+    if not clean:
+        return ""
+    return _get_shared_fernet().encrypt(clean.encode("utf-8")).decode("utf-8")
+
+
+def decrypt_secret(enc_secret: str) -> str:
+    """Decrypt a Fernet-encrypted secret safely without raising or logging plaintext."""
+    if not enc_secret:
+        return ""
+    try:
+        return _get_shared_fernet().decrypt(str(enc_secret).encode("utf-8")).decode("utf-8")
+    except Exception:
+        return ""
 
 
 def normalize_category_value(raw_cat: Any, tx_type: str) -> str:
@@ -213,6 +252,9 @@ def init_db(db_path: Path = DEFAULT_DB_PATH) -> Path:
                 transfer_memo TEXT NOT NULL DEFAULT '',
                 ai_note TEXT NOT NULL DEFAULT '',
                 external_ref TEXT NOT NULL DEFAULT '',
+                tx_timestamp TEXT NOT NULL DEFAULT '',
+                counterparty TEXT NOT NULL DEFAULT '',
+                bill_image_path TEXT NOT NULL DEFAULT '',
                 source_name TEXT NOT NULL DEFAULT 'moneylens',
                 created_at TEXT NOT NULL
             )
@@ -253,6 +295,7 @@ def init_db(db_path: Path = DEFAULT_DB_PATH) -> Path:
         _ensure_column(conn, "transactions", "external_ref", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(conn, "transactions", "tx_timestamp", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(conn, "transactions", "counterparty", "TEXT NOT NULL DEFAULT ''")
+        _ensure_column(conn, "transactions", "bill_image_path", "TEXT NOT NULL DEFAULT ''")
 
         # Partial unique index: enforces atomicity ONLY on non-empty sync keys (manual entries with '' are never blocked!)
         conn.execute(
@@ -421,9 +464,141 @@ def build_transaction_unique_key(
     return "fp:" + hashlib.sha256(composite.encode("utf-8")).hexdigest()
 
 
+def save_user_bill_image(
+    user_id: int,
+    image_bytes: bytes,
+    db_path: Path | None = None,
+) -> tuple[str, str | None]:
+    """Validate, EXIF-normalize, compress, and store a scanned receipt image under `<data>/bill_images/<user_id>/<uuid>.jpg`.
+
+    Uses a random UUID filename (never user-supplied filename) to prevent path traversal.
+    Returns `(relative_posix_path, error_message)`.
+    """
+    target_db = db_path or DEFAULT_DB_PATH
+    if not image_bytes:
+        return "", "Dữ liệu ảnh trống."
+    if len(image_bytes) > MAX_BILL_IMAGE_BYTES:
+        return "", "Kích thước ảnh vượt quá giới hạn 8MB."
+
+    try:
+        from PIL import Image, ImageOps
+
+        img = Image.open(io.BytesIO(image_bytes))
+        fmt = (img.format or "").upper()
+        if fmt not in {"JPEG", "JPG", "PNG", "WEBP", "MPO"}:
+            return "", "Định dạng ảnh không hỗ trợ (chỉ nhận PNG, JPG, JPEG, WEBP)."
+        img = ImageOps.exif_transpose(img)
+        if img.mode != "RGB":
+            img = img.convert("RGB")
+        max_side = 1600
+        if max(img.size) > max_side:
+            img.thumbnail((max_side, max_side))
+
+        data_root = target_db.resolve().parent
+        user_dir = (data_root / "bill_images" / str(int(user_id))).resolve()
+        user_dir.mkdir(parents=True, exist_ok=True)
+        fname = f"{uuid.uuid4().hex}.jpg"
+        dest = (user_dir / fname).resolve()
+        if not dest.is_relative_to(user_dir):
+            return "", "Đường dẫn lưu ảnh không hợp lệ."
+
+        img.save(dest, format="JPEG", quality=90, optimize=True)
+        return f"bill_images/{int(user_id)}/{fname}", None
+    except Exception as exc:
+        return "", f"Không thể xử lý tệp ảnh: {exc}"
+
+
+def resolve_user_bill_image_path(
+    user_id: int,
+    rel_path: str,
+    db_path: Path | None = None,
+) -> Path | None:
+    """Resolve and strictly verify that `rel_path` belongs to `user_id` and exists on disk."""
+    target_db = db_path or DEFAULT_DB_PATH
+    raw = str(rel_path or "").strip().replace("\\", "/")
+    if not raw or ".." in raw or raw.startswith("/"):
+        return None
+    expected_prefix = f"bill_images/{int(user_id)}/"
+    if not raw.startswith(expected_prefix):
+        return None
+    data_root = target_db.resolve().parent
+    user_dir = (data_root / "bill_images" / str(int(user_id))).resolve()
+    cand = (data_root / raw).resolve()
+    try:
+        if cand.is_relative_to(user_dir) and cand.is_file():
+            return cand
+    except Exception:
+        return None
+    return None
+
+
+def can_view_bill_for_row(
+    row: Any,
+    user_id: int,
+    db_path: Path | None = None,
+) -> bool:
+    """Return True strictly when a transaction came from `bill_ocr` AND has a valid saved bill image."""
+    target_db = db_path or DEFAULT_DB_PATH
+    src = str(row.get("source_type", "") if hasattr(row, "get") else getattr(row, "source_type", ""))
+    if src != "bill_ocr":
+        return False
+    bpath = str((row.get("bill_image_path", "") if hasattr(row, "get") else getattr(row, "bill_image_path", "")) or "").strip()
+    if not bpath:
+        return False
+    return resolve_user_bill_image_path(user_id=user_id, rel_path=bpath, db_path=target_db) is not None
+
+
+def _unlink_bill_image_safe(user_id: int, rel_path: str, db_path: Path | None = None) -> bool:
+    target_db = db_path or DEFAULT_DB_PATH
+    resolved = resolve_user_bill_image_path(user_id=user_id, rel_path=rel_path, db_path=target_db)
+    if resolved is not None:
+        try:
+            resolved.unlink(missing_ok=True)
+            return True
+        except OSError:
+            return False
+    return False
+
+
+def _normalize_iso_date_str(date_val: Any) -> str:
+    """Safely normalize `date`/`datetime`/ISO `'YYYY-MM-DD'` or Vietnamese `'DD/MM/YYYY'` to `'YYYY-MM-DD'`.
+
+    Prevents `pd.Timestamp('08/11/2026')` from swapping Vietnamese day/month into August 11.
+    """
+    if isinstance(date_val, (datetime, pd.Timestamp)):
+        return pd.Timestamp(date_val).strftime("%Y-%m-%d")
+    if isinstance(date_val, date):
+        return date_val.strftime("%Y-%m-%d")
+
+    s = str(date_val or "").strip()
+    if not s:
+        return date.today().strftime("%Y-%m-%d")
+
+    m_iso = re.match(r"^(\d{4})[/-](\d{1,2})[/-](\d{1,2})", s)
+    if m_iso:
+        y, mo, d = int(m_iso.group(1)), int(m_iso.group(2)), int(m_iso.group(3))
+        try:
+            return date(y, mo, d).strftime("%Y-%m-%d")
+        except ValueError:
+            pass
+
+    m_vn = re.match(r"^(\d{1,2})[/-](\d{1,2})[/-](\d{4})", s)
+    if m_vn:
+        d, mo, y = int(m_vn.group(1)), int(m_vn.group(2)), int(m_vn.group(3))
+        try:
+            return date(y, mo, d).strftime("%Y-%m-%d")
+        except ValueError:
+            pass
+
+    try:
+        return pd.Timestamp(s).strftime("%Y-%m-%d")
+    except Exception:
+        return date.today().strftime("%Y-%m-%d")
+
+
 def insert_transaction(
     user_id: int,
-    date_str: str,
+    date_str: str | date,
     description: str,
     amount: float,
     tx_type: str,
@@ -436,35 +611,40 @@ def insert_transaction(
     external_ref: str = "",
     tx_timestamp: str = "",
     counterparty: str = "",
+    bill_image_path: str = "",
     db_path: Path = DEFAULT_DB_PATH,
 ) -> int:
     """Insert one newly captured transaction (Quick Text / Bill OCR / Bank Sync / Webhook) into SQLite."""
     init_db(db_path)
     now_iso = datetime.now().isoformat(timespec="seconds")
+    iso_date = _normalize_iso_date_str(date_str)
+    clean_desc = str(description or "").strip() or ("Hóa đơn quét AI" if source_type == "bill_ocr" else "Giao dịch")
+    safe_bill_path = str(bill_image_path or "").strip() if str(source_type) == "bill_ocr" else ""
     with sqlite3.connect(db_path) as conn:
         cur = conn.execute(
             """
             INSERT INTO transactions
             (user_id, date, description, amount, type, category, is_auto_categorized,
              category_confidence, source_type, transfer_memo, ai_note, external_ref,
-             tx_timestamp, counterparty, source_name, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             tx_timestamp, counterparty, bill_image_path, source_name, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 int(user_id),
-                pd.Timestamp(date_str).strftime("%Y-%m-%d"),
-                str(description).strip(),
+                iso_date,
+                clean_desc,
                 abs(float(amount)),
                 "income" if tx_type == "income" else "expense",
-                str(category),
+                str(category or "Other"),
                 1 if is_auto_categorized else 0,
                 float(category_confidence),
                 str(source_type),
-                str(transfer_memo),
-                str(ai_note),
-                str(external_ref).strip(),
-                str(tx_timestamp).strip(),
-                str(counterparty).strip(),
+                str(transfer_memo or ""),
+                str(ai_note or ""),
+                str(external_ref or "").strip(),
+                str(tx_timestamp or "").strip(),
+                str(counterparty or "").strip(),
+                safe_bill_path,
                 source_type,
                 now_iso,
             ),
@@ -656,19 +836,31 @@ def get_recent_webhook_events(
     ]
 
 
-def get_user_sync_signature(user_id: int, db_path: Path = DEFAULT_DB_PATH) -> tuple[int, int]:
-    """Ultra-fast signature `(tx_count, max_tx_id)` for real-time Streamlit auto-refresh."""
+def get_user_sync_signature(user_id: int, db_path: Path = DEFAULT_DB_PATH) -> tuple[int, int, float, float]:
+    """Fast content-aware signature `(tx_count, max_tx_id, total_income, total_expense)` for instant balance & table sync."""
     if not db_path.exists():
-        return 0, 0
+        return 0, 0, 0.0, 0.0
     try:
         with sqlite3.connect(db_path) as conn:
             row = conn.execute(
-                "SELECT COUNT(*), COALESCE(MAX(id), 0) FROM transactions WHERE user_id = ?",
+                """
+                SELECT COUNT(*),
+                       COALESCE(MAX(id), 0),
+                       COALESCE(ROUND(SUM(CASE WHEN LOWER(TRIM(type)) = 'income' THEN ABS(amount) ELSE 0 END), 2), 0),
+                       COALESCE(ROUND(SUM(CASE WHEN LOWER(TRIM(type)) != 'income' THEN ABS(amount) ELSE 0 END), 2), 0)
+                FROM transactions
+                WHERE user_id = ?
+                """,
                 (int(user_id),),
             ).fetchone()
-        return int(row[0] or 0), int(row[1] or 0)
+        return (
+            int(row[0] or 0),
+            int(row[1] or 0),
+            float(row[2] or 0.0),
+            float(row[3] or 0.0),
+        )
     except Exception:
-        return 0, 0
+        return 0, 0, 0.0, 0.0
 
 
 def get_transactions_since_id(
@@ -705,13 +897,20 @@ def get_transactions_since_id(
 
 
 def delete_transaction(tx_id: int, user_id: int, db_path: Path = DEFAULT_DB_PATH) -> bool:
-    """Hard-delete a single transaction belonging to user_id and clean up its sync feed link."""
+    """Hard-delete a single transaction belonging to user_id, unlink its bill image (if any), and clean up its sync feed link."""
     init_db(db_path)
     with sqlite3.connect(db_path) as conn:
+        img_row = conn.execute(
+            "SELECT bill_image_path FROM transactions WHERE id = ? AND user_id = ?",
+            (int(tx_id), int(user_id)),
+        ).fetchone()
         cur = conn.execute("DELETE FROM transactions WHERE id = ? AND user_id = ?", (int(tx_id), int(user_id)))
         conn.execute("DELETE FROM webhook_events WHERE user_id = ? AND tx_id = ?", (int(user_id), int(tx_id)))
         conn.commit()
-        return cur.rowcount > 0
+        deleted = cur.rowcount > 0
+    if deleted and img_row and img_row[0]:
+        _unlink_bill_image_safe(user_id=int(user_id), rel_path=str(img_row[0]), db_path=db_path)
+    return deleted
 
 
 def load_transactions_from_db(
@@ -725,7 +924,8 @@ def load_transactions_from_db(
             """
             SELECT id, date, description, amount, type, category,
                    is_auto_categorized, category_confidence,
-                   source_type, transfer_memo, ai_note
+                   source_type, transfer_memo, ai_note,
+                   COALESCE(bill_image_path, '') AS bill_image_path
             FROM transactions
             WHERE user_id = ?
             ORDER BY date ASC, id ASC
@@ -738,14 +938,100 @@ def load_transactions_from_db(
             columns=[
                 "id", "date", "description", "amount", "type", "category",
                 "is_auto_categorized", "category_confidence",
-                "source_type", "transfer_memo", "ai_note", "signed_amount", "year_month",
+                "source_type", "transfer_memo", "ai_note", "bill_image_path",
+                "signed_amount", "year_month",
             ]
         )
     df["date"] = pd.to_datetime(df["date"])
+    df["type"] = np.where(df["type"].astype(str).str.strip().str.lower() == "income", "income", "expense")
+    df["amount"] = pd.to_numeric(df["amount"], errors="coerce").fillna(0.0).abs()
     df["is_auto_categorized"] = df["is_auto_categorized"].astype(bool)
+    df["bill_image_path"] = df["bill_image_path"].fillna("").astype(str)
     df["signed_amount"] = np.where(df["type"] == "income", df["amount"], -df["amount"])
     df["year_month"] = df["date"].dt.strftime("%Y-%m")
     return df
+
+
+def compute_current_balance(df: pd.DataFrame) -> float:
+    """Compute exact Current Balance = Sum(all Income) - Sum(all Expense) across ALL active DB transactions."""
+    if df is None or df.empty:
+        return 0.0
+    norm_type = df["type"].astype(str).str.strip().str.lower()
+    amt = pd.to_numeric(df["amount"], errors="coerce").fillna(0.0).abs()
+    total_inc = float(amt.loc[norm_type == "income"].sum())
+    total_exp = float(amt.loc[norm_type != "income"].sum())
+    return round(total_inc - total_exp, 2)
+
+
+def filter_transactions_by_period(
+    df: pd.DataFrame,
+    mode: str = "all",
+    target_value: Any = None,
+    fallback_month: str = "ALL",
+) -> pd.DataFrame:
+    """Pure period filter over a user's full transactions DataFrame.
+
+    Supported `mode` values:
+    - `'day'`: `target_value` is a `date`/`datetime`/`'YYYY-MM-DD'` -> matches exact calendar day.
+    - `'month'`: `target_value` is `'YYYY-MM'` (or `(year, month)`) -> matches exact calendar month.
+    - `'year'`: `target_value` is `YYYY` (`int` or `str`) -> matches exact calendar year.
+    - `'all'` (default): uses `fallback_month` (`'ALL'` returns all rows; `'YYYY-MM'` filters that month).
+    """
+    if df is None or df.empty:
+        return df.copy() if df is not None else pd.DataFrame()
+
+    out = df.copy()
+    if not pd.api.types.is_datetime64_any_dtype(out["date"]):
+        out["date"] = pd.to_datetime(out["date"], errors="coerce")
+    if "year_month" not in out.columns:
+        out["year_month"] = out["date"].dt.strftime("%Y-%m")
+
+    m = str(mode or "all").strip().lower()
+    if m == "day" and target_value is not None:
+        day_iso = pd.Timestamp(target_value).strftime("%Y-%m-%d")
+        return out.loc[out["date"].dt.strftime("%Y-%m-%d") == day_iso].copy()
+    if m == "month" and target_value is not None:
+        if isinstance(target_value, (tuple, list)) and len(target_value) == 2:
+            ym_str = f"{int(target_value[0]):04d}-{int(target_value[1]):02d}"
+        else:
+            ym_str = str(target_value).strip()[:7]
+        return out.loc[out["year_month"] == ym_str].copy()
+    if m == "year" and target_value is not None:
+        yr = int(str(target_value).strip()[:4])
+        return out.loc[out["date"].dt.year == yr].copy()
+
+    fb = str(fallback_month or "ALL").strip()
+    if fb.upper() == "LAST3":
+        anchor = str(out["year_month"].dropna().max())
+        y0, m0 = int(anchor[:4]), int(anchor[5:7])
+        last3 = []
+        for delta in range(3):
+            tot = (y0 * 12 + (m0 - 1)) - delta
+            ny, nm = divmod(tot, 12)
+            last3.append(f"{ny:04d}-{nm + 1:02d}")
+        return out.loc[out["year_month"].isin(last3)].copy()
+    if fb and fb.upper() != "ALL":
+        return out.loc[out["year_month"] == fb].copy()
+    return out
+
+
+def summarize_transaction_totals(df: pd.DataFrame) -> dict[str, Any]:
+    """Compute exact Income, Expense, Net Balance, and Row Count across the ENTIRE filtered DataFrame."""
+    if df is None or df.empty:
+        return {
+            "total_income": 0.0,
+            "total_expense": 0.0,
+            "net_amount": 0.0,
+            "tx_count": 0,
+        }
+    inc = float(df.loc[df["type"] == "income", "amount"].sum())
+    exp = float(df.loc[df["type"] == "expense", "amount"].sum())
+    return {
+        "total_income": round(inc, 2),
+        "total_expense": round(exp, 2),
+        "net_amount": round(inc - exp, 2),
+        "tx_count": int(len(df)),
+    }
 
 
 def seed_user_demo_transactions(user_id: int, db_path: Path = DEFAULT_DB_PATH) -> int:
@@ -820,6 +1106,72 @@ def set_app_setting(key: str, value: str, db_path: Path = DEFAULT_DB_PATH) -> No
         conn.commit()
 
 
+def _mask_api_key(raw_key: str) -> str:
+    clean = str(raw_key or "").strip()
+    if not clean:
+        return ""
+    tail = clean[-4:] if len(clean) >= 4 else clean
+    return f"••••{tail}"
+
+
+def get_user_ai_config(user_id: int, db_path: Path | None = None) -> dict[str, str]:
+    """Load per-user Fernet-encrypted AI API key & provider from `app_settings`.
+
+    On first access for a user without a per-user key, migrates any legacy global
+    `app_settings['ai_api_key']` into their encrypted per-user entry and clears the plain-text global row.
+    """
+    target_db = db_path or DEFAULT_DB_PATH
+    uid = int(user_id)
+    enc_key_name = f"user:{uid}:ai_api_key_enc"
+    prov_key_name = f"user:{uid}:ai_provider"
+    mig_key_name = f"user:{uid}:ai_migrated"
+
+    enc_val = get_app_setting(enc_key_name, "", db_path=target_db)
+    prov_val = get_app_setting(prov_key_name, "auto", db_path=target_db) or "auto"
+    migrated = get_app_setting(mig_key_name, "", db_path=target_db)
+
+    raw_key = decrypt_secret(enc_val) if enc_val else ""
+
+    if not raw_key and migrated != "1":
+        legacy_plain = get_app_setting("ai_api_key", "", db_path=target_db).strip()
+        if legacy_plain:
+            raw_key = legacy_plain
+            set_app_setting(enc_key_name, encrypt_secret(legacy_plain), db_path=target_db)
+            set_app_setting("ai_api_key", "", db_path=target_db)
+        set_app_setting(mig_key_name, "1", db_path=target_db)
+
+    return {
+        "api_key": raw_key,
+        "provider": prov_val if prov_val in {"auto", "gemini", "openai", "groq", "openrouter"} else "auto",
+        "masked": _mask_api_key(raw_key),
+    }
+
+
+def save_user_ai_config(
+    user_id: int,
+    api_key: str,
+    provider: str = "auto",
+    db_path: Path | None = None,
+) -> dict[str, str]:
+    """Encrypt and store an AI API key & provider strictly scoped to `user_id` (zero plaintext in DB)."""
+    target_db = db_path or DEFAULT_DB_PATH
+    uid = int(user_id)
+    clean_key = str(api_key or "").strip()
+    clean_prov = str(provider or "auto").strip().lower()
+    if clean_prov not in {"auto", "gemini", "openai", "groq", "openrouter"}:
+        clean_prov = "auto"
+
+    enc_val = encrypt_secret(clean_key) if clean_key else ""
+    set_app_setting(f"user:{uid}:ai_api_key_enc", enc_val, db_path=target_db)
+    set_app_setting(f"user:{uid}:ai_provider", clean_prov, db_path=target_db)
+    set_app_setting(f"user:{uid}:ai_migrated", "1", db_path=target_db)
+    return {
+        "api_key": clean_key,
+        "provider": clean_prov,
+        "masked": _mask_api_key(clean_key),
+    }
+
+
 def load_fixed_expenses(user_id: int, db_path: Path = DEFAULT_DB_PATH) -> list[dict[str, Any]]:
     """Load all user-defined fixed monthly expenses from SQLite."""
     init_db(db_path)
@@ -880,6 +1232,97 @@ def insert_fixed_expense(
         return int(cur.lastrowid)
 
 
+def update_transaction_category(
+    tx_id: int,
+    user_id: int,
+    new_category: str,
+    db_path: Path = DEFAULT_DB_PATH,
+) -> bool:
+    """Update the expense/income category of a single transaction owned by `user_id`."""
+    init_db(db_path)
+    clean_cat = str(new_category or "").strip()
+    if not clean_cat:
+        return False
+    canonical = CATEGORY_ALIASES.get(clean_cat.lower(), clean_cat)
+    with sqlite3.connect(db_path) as conn:
+        cur = conn.execute(
+            """
+            UPDATE transactions
+            SET category = ?, is_auto_categorized = 0
+            WHERE id = ? AND user_id = ?
+            """,
+            (canonical, int(tx_id), int(user_id)),
+        )
+        conn.commit()
+        return cur.rowcount > 0
+
+
+def get_ignored_anomalies(
+    user_id: int,
+    db_path: Path = DEFAULT_DB_PATH,
+) -> set[str]:
+    """Read per-user ignored anomaly keys stored in `app_settings` (never mutating transaction rows)."""
+    raw = get_app_setting(f"user:{int(user_id)}:ignored_anomalies", default="[]", db_path=db_path)
+    try:
+        parsed = json.loads(raw) if raw else []
+        if isinstance(parsed, list):
+            return {str(k).strip() for k in parsed if str(k).strip()}
+    except Exception:
+        pass
+    return set()
+
+
+def set_ignored_anomalies(
+    user_id: int,
+    ignored_keys: set[str] | list[str],
+    db_path: Path = DEFAULT_DB_PATH,
+) -> None:
+    """Persist per-user ignored anomaly keys in `app_settings`."""
+    cleaned = sorted({str(k).strip() for k in (ignored_keys or []) if str(k).strip()})
+    set_app_setting(
+        f"user:{int(user_id)}:ignored_anomalies",
+        json.dumps(cleaned, ensure_ascii=False),
+        db_path=db_path,
+    )
+
+
+def update_fixed_expense(
+    fixed_id: int,
+    user_id: int,
+    name: str,
+    amount: float,
+    category: str = "Bills",
+    due_day: int = 1,
+    note: str = "",
+    db_path: Path = DEFAULT_DB_PATH,
+) -> bool:
+    """Update an existing user-defined fixed monthly expense owned by `user_id`."""
+    init_db(db_path)
+    clean_name = str(name or "").strip()
+    if not clean_name or float(amount) <= 0:
+        return False
+    clean_day = min(max(int(due_day), 1), 31)
+    with sqlite3.connect(db_path) as conn:
+        cur = conn.execute(
+            """
+            UPDATE fixed_expenses
+            SET name = ?, amount = ?, category = ?, due_day = ?, note = ?
+            WHERE id = ? AND user_id = ?
+            """,
+            (
+                clean_name,
+                abs(float(amount)),
+                str(category or "Bills").strip() or "Bills",
+                clean_day,
+                str(note or "").strip(),
+                int(fixed_id),
+                int(user_id),
+            ),
+        )
+        conn.commit()
+        return cur.rowcount > 0
+
+
 def delete_fixed_expense(fixed_id: int, user_id: int, db_path: Path = DEFAULT_DB_PATH) -> bool:
     """Delete a user-defined fixed monthly expense."""
     init_db(db_path)
@@ -893,13 +1336,17 @@ def delete_fixed_expense(fixed_id: int, user_id: int, db_path: Path = DEFAULT_DB
 
 
 def delete_transactions_bulk(tx_ids: list[int], user_id: int, db_path: Path = DEFAULT_DB_PATH) -> int:
-    """Hard-delete one or more transactions belonging to user_id and clean up their sync feed links."""
+    """Hard-delete one or more transactions belonging to user_id, unlink their bill images, and clean up sync feed links."""
     init_db(db_path)
     ids = [int(i) for i in tx_ids]
     if not ids:
         return 0
     placeholders = ",".join("?" for _ in ids)
     with sqlite3.connect(db_path) as conn:
+        img_rows = conn.execute(
+            f"SELECT bill_image_path FROM transactions WHERE user_id = ? AND id IN ({placeholders})",
+            [int(user_id), *ids],
+        ).fetchall()
         cur = conn.execute(
             f"DELETE FROM transactions WHERE user_id = ? AND id IN ({placeholders})",
             [int(user_id), *ids],
@@ -909,7 +1356,11 @@ def delete_transactions_bulk(tx_ids: list[int], user_id: int, db_path: Path = DE
             [int(user_id), *ids],
         )
         conn.commit()
-        return int(cur.rowcount)
+        deleted_cnt = int(cur.rowcount)
+    for (bpath,) in img_rows:
+        if bpath:
+            _unlink_bill_image_safe(user_id=int(user_id), rel_path=str(bpath), db_path=db_path)
+    return deleted_cnt
 
 
 def get_email_sync_config(user_id: int, db_path: Path = DEFAULT_DB_PATH) -> dict[str, Any] | None:

@@ -1,6 +1,6 @@
-# 09. Tư vấn Pháp lý & Kiến trúc Kết nối Giao dịch Ngân hàng tại Việt Nam — MoneyLens AI
+# 09. Tư vấn Pháp lý & Kiến trúc Kết nối Giao dịch Ngân hàng tại Việt Nam — CapyGo
 
-> Tài liệu hướng dẫn kỹ thuật & tuân thủ pháp lý dành cho đội ngũ MoneyLens AI khi đưa sản phẩm từ MVP sang vận hành thực tế tại Việt Nam.
+> Tài liệu hướng dẫn kỹ thuật & tuân thủ pháp lý dành cho đội ngũ CapyGo khi đưa sản phẩm từ MVP sang vận hành thực tế tại Việt Nam.
 
 ---
 
@@ -17,9 +17,9 @@ Câu trả lời phụ thuộc hoàn toàn vào **cách bạn lấy dữ liệu*
 
 ---
 
-## 2. Lộ trình 3 giai đoạn tích hợp thực tế cho MoneyLens AI
+## 2. Lộ trình 3 giai đoạn tích hợp thực tế cho CapyGo
 
-### Giai đoạn 1 — Đã triển khai chạy thật ngay trong MoneyLens AI
+### Giai đoạn 1 — Đã triển khai chạy thật ngay trong CapyGo
 1. **Bank Sync (Biến động số dư + AI phân tích nội dung chuyển khoản):**
    - Người dùng dán thông báo biến động từ **MBBank, Vietcombank, Techcombank, ACB, TPBank, VPBank, BIDV, MoMo, ZaloPay** (hoặc thiết lập **iOS Shortcuts / Android MacroDroid** tự động gửi thông báo ngân hàng qua webhook).
    - `src/capture.py` tự bóc tách: *Ngân hàng, Số tiền, Thu/Chi, Ngày, Nội dung chuyển khoản (memo)* → phân loại bằng mô hình Scikit-learn (92.6% CV) → **AI phân tích ngữ cảnh** (chia tiền nhóm, hóa đơn định kỳ, mua sắm TMĐT, cảnh báo giao dịch chiếm >25% ngân sách).

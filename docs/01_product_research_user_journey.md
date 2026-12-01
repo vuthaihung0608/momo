@@ -1,7 +1,7 @@
-# 01. Nghiên cứu Pain Point, User Persona & User Journey — MoneyLens AI
+# 01. Nghiên cứu Pain Point, User Persona & User Journey — CapyGo
 
 > **Phụ trách:** Member 1 — Product & Frontend (`Product Owner`)  
-> **Tên sản phẩm:** **MoneyLens AI** — *Your money, understood. Your future, predicted.*  
+> **Tên sản phẩm:** **CapyGo** — *Your money, understood. Your future, predicted.*  
 > **Đối tượng mục tiêu đầu tiên:** Sinh viên đại học và người trẻ mới đi làm (18–26 tuổi) tại Việt Nam.
 
 ---
@@ -48,7 +48,7 @@ Vì **mỗi nền tảng lưu lịch sử giao dịch riêng biệt**, bức tra
 
 ## 4. Định vị giá trị sản phẩm (Value Proposition)
 
-Tên gọi **MoneyLens AI** truyền tải 2 giá trị cốt lõi:
+Tên gọi **CapyGo** truyền tải 2 giá trị cốt lõi:
 - **Lens (Thấu kính):** Nhìn thấu bức tranh dòng tiền phân mảnh chỉ trong vài giây.
 - **AI (Trí tuệ nhân tạo):** Tự động hiểu dữ liệu giao dịch, phát hiện bất thường, dự báo số dư tương lai và tư vấn theo ngữ cảnh thực tế của từng người.
 
@@ -56,13 +56,13 @@ Tên gọi **MoneyLens AI** truyền tải 2 giá trị cốt lõi:
 
 ## 5. Hành trình người dùng 5 bước (User Journey Map)
 
-| Bước | Giai đoạn | Hành động của người dùng | Hệ thống MoneyLens AI xử lý | Màn hình tương ứng | Giá trị cảm xúc |
+| Bước | Giai đoạn | Hành động của người dùng | Hệ thống CapyGo xử lý | Màn hình tương ứng | Giá trị cảm xúc |
 |---|---|---|---|---|---|
 | **1** | **Upload transaction history** | Tải lên file CSV giao dịch (5 cột chuẩn) hoặc bật dữ liệu mẫu sinh viên đã ẩn danh | Kiểm tra định dạng 5 cột, chuẩn hóa số tiền VND dương, làm sạch dòng lỗi | **Sidebar & Screen 1 (Overview)** | Nhanh gọn, không cần nhập tay hay liên kết tài khoản ngân hàng nhạy cảm |
 | **2** | **AI understands transactions** | Xem bảng tổng quan & giao dịch tự động gán nhãn ✨ | Phân loại `income`/`expense` vào 6 danh mục chuẩn (*Ăn uống, Mua sắm, Di chuyển, Hóa đơn, Giải trí, Khác*) và nhận diện chi định kỳ | **Screen 1 (Overview) & Screen 2 (Spending)** | Ngạc nhiên vì dữ liệu thô lập tức có cấu trúc rõ ràng |
 | **3** | **Discover spending patterns** | Khám phá biểu đồ tỷ trọng, nhóm tăng mạnh, giao dịch bất thường & subscriptions | Phát hiện danh mục tăng >20% MoM, chấm đỏ giao dịch đột biến (>2.2x TB), liệt kê chi phí định kỳ + tổng chi/năm | **Screen 2 (Spending Insights)** | "À hóa ra tháng này mình bị vọt mạnh ở Shopee 11.11!" |
 | **4** | **Predict financial future** | Xem đường dự báo số dư 30 ngày tới & thử kéo thanh trượt kịch bản What-If | Tính tốc độ đốt tiền/ngày + hóa đơn định kỳ sắp tới → Dự báo số dư cuối tháng, % rủi ro vượt ngân sách, mô phỏng cắt giảm / mua lớn | **Screen 3 (Financial Forecast)** | Chủ động điều chỉnh trước khi quá muộn |
-| **5** | **Ask MoneyLens** | Hỏi bằng tiếng Việt tự nhiên (*"Tôi tiêu nhiều nhất vào đâu?"*, *"Mua laptop 15tr thì sao?"*) | Truy xuất trực tiếp số liệu thực của người dùng → Trả lời cụ thể bằng VND + biểu đồ minh họa + gợi ý hành động | **Screen 4 (AI Advisor)** | Cảm giác có một cố vấn tài chính riêng am hiểu dữ liệu của mình |
+| **5** | **Ask CapyGo** | Hỏi bằng tiếng Việt tự nhiên (*"Tôi tiêu nhiều nhất vào đâu?"*, *"Mua laptop 15tr thì sao?"*) | Truy xuất trực tiếp số liệu thực của người dùng → Trả lời cụ thể bằng VND + biểu đồ minh họa + gợi ý hành động | **Screen 4 (AI Advisor)** | Cảm giác có một cố vấn tài chính riêng am hiểu dữ liệu của mình |
 
 ---
 

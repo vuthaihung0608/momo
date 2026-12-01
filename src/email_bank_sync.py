@@ -40,6 +40,8 @@ from src.data_processing import (
     DEFAULT_DB_PATH,
     PROJECT_ROOT,
     build_transaction_unique_key,
+    decrypt_secret,
+    encrypt_secret,
     find_active_transaction_by_refs,
     get_email_sync_config,
     insert_transaction_dedup,
@@ -110,30 +112,13 @@ _WATCHER_LOCK = threading.Lock()
 _WATCHER_THREAD: threading.Thread | None = None
 
 
-def _get_fernet() -> Fernet:
-    KEY_FILE_PATH.parent.mkdir(parents=True, exist_ok=True)
-    if KEY_FILE_PATH.exists():
-        key = KEY_FILE_PATH.read_bytes().strip()
-    else:
-        key = Fernet.generate_key()
-        KEY_FILE_PATH.write_bytes(key)
-    return Fernet(key)
-
-
 def encrypt_app_password(raw_password: str) -> str:
     clean = str(raw_password or "").replace(" ", "").strip()
-    if not clean:
-        return ""
-    return _get_fernet().encrypt(clean.encode("utf-8")).decode("utf-8")
+    return encrypt_secret(clean)
 
 
 def decrypt_app_password(enc_password: str) -> str:
-    if not enc_password:
-        return ""
-    try:
-        return _get_fernet().decrypt(enc_password.encode("utf-8")).decode("utf-8")
-    except Exception:
-        return ""
+    return decrypt_secret(enc_password)
 
 
 def _decode_header_str(raw: str | None) -> str:
@@ -297,9 +282,12 @@ def extract_bank_email_with_ai(
         '"type": "expense", "category": "Food|Shopping|Transport|Bills|Entertainment|Other|Income", '
         '"description": "mô tả ngắn gọn dễ hiểu", "transfer_memo": "nội dung chuyển khoản gốc", '
         '"ai_note": "nhận xét ngắn gọn 1 câu bằng tiếng Việt"}\n'
-        f"Quy tắc: Nếu KHÔNG phải thông báo giao dịch/biến động số dư thật thì đặt is_bank_transaction=false. "
-        f"Nếu thiếu ngày dùng {today_str}. type chỉ nhận 'income' (tiền vào/ghi có/+) hoặc 'expense' (tiền ra/ghi nợ/-). "
-        "amount luôn là số dương VND. Giữ nguyên chính xác reference_code và tx_timestamp đến từng giây nếu có trong email.\n\n"
+        f"Quy tắc bắt buộc:\n"
+        f"- Nếu KHÔNG phải thông báo giao dịch/biến động số dư thật thì đặt is_bank_transaction=false.\n"
+        f"- amount luôn là số dương VND của SỐ TIỀN GIAO DỊCH (tuyệt đối không lấy Số dư khả dụng / SD / Phí giao dịch).\n"
+        f"- type chỉ nhận 'income' (tiền vào tài khoản người dùng / ghi có / +) hoặc 'expense' (tiền ra khỏi tài khoản người dùng / ghi nợ / - / biên lai chuyển tiền đi có Tài khoản nguồn / Debit account — lưu ý ở biên lai chuyển tiền đi của BIDV dòng 'Số tiền ghi có' là tiền ghi có cho người thụ hưởng nên vẫn là 'expense'!).\n"
+        f"- Suy luận category thông minh từ nội dung chuyển khoản không dấu/viết tắt (VD: tien dien/phong tro -> Bills, shopee/lazada -> Shopping, an trua/tra sua/cf -> Food, grab/xang -> Transport).\n"
+        f"- Nếu thiếu ngày dùng {today_str}. Giữ nguyên chính xác reference_code và tx_timestamp đến từng giây nếu có.\n\n"
         f"{combined}"
     )
 
@@ -307,8 +295,8 @@ def extract_bank_email_with_ai(
         user_message=prompt,
         system_instruction="Bạn là bộ bóc tách dữ liệu giao dịch tài chính ngân hàng Việt Nam. Chỉ xuất JSON chuẩn.",
         api_key=api_key,
-        max_tokens=420,
-        temperature=0.1,
+        max_tokens=450,
+        temperature=0.05,
     )
     if llm_txt:
         m_json = re.search(r"\{.*\}", llm_txt, flags=re.S)
@@ -320,14 +308,21 @@ def extract_bank_email_with_ai(
                 amt = abs(float(data.get("amount") or 0))
                 if amt > 0:
                     tx_type = "income" if str(data.get("type", "")).lower() == "income" else "expense"
+                    low_body = full_text.lower()
+                    if any(k in low_body for k in ("tài khoản nguồn", "debit account", "chuyển tiền ngoài", "chuyển tiền trong", "interbank transfer")):
+                        tx_type = "expense"
                     bank_name = str(data.get("bank_name") or "Email Bank").strip()
                     memo = str(data.get("transfer_memo") or subject).strip()
                     desc = str(data.get("description") or f"{bank_name} · {memo[:55]}").strip()
                     cat = str(data.get("category") or "").strip()
                     if tx_type == "income":
                         cat = "Income"
-                    elif cat not in CANONICAL_EXPENSE_CATEGORIES:
-                        cat, _, _ = predict_single_transaction(f"{bank_name} {desc} {memo}", tx_type)
+                    elif cat not in CANONICAL_EXPENSE_CATEGORIES or cat == "Other":
+                        sem_cat, _, sem_method = predict_single_transaction(
+                            f"{bank_name} {desc} {memo}", tx_type, amount=amt
+                        )
+                        if cat not in CANONICAL_EXPENSE_CATEGORIES or not sem_method.startswith("Scikit-learn"):
+                            cat = sem_cat
                     tx_date = str(data.get("date") or today_str).strip()
                     if not re.match(r"^20\d{2}-\d{2}-\d{2}$", tx_date):
                         tx_date = today_str

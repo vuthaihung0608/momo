@@ -1,4 +1,4 @@
-# 02. Tài liệu Thiết kế Giao diện & Hệ thống Thiết kế (Figma Design Spec) — MoneyLens AI
+# 02. Tài liệu Thiết kế Giao diện & Hệ thống Thiết kế (Figma Design Spec) — CapyGo
 
 > **Phụ trách:** Member 1 — Product & Frontend (`Product Owner`)  
 > **Link Figma thiết kế trực tiếp (Editable Design System + 4 Màn Hình 1440×960):** https://www.figma.com/design/dYLwJMbLYDNNFDNq5riM4A  
@@ -22,7 +22,7 @@ Lấy cảm hứng từ các ứng dụng FinTech hiện đại (*Fintrack, Lume
 
 | Token Name | Hex | Vai trò sử dụng |
 |---|---|---|
-| `Brand / Primary` | `#4F46E5` | Màu chủ đạo MoneyLens AI, CTA, biểu đồ chính, badge AI |
+| `Brand / Primary` | `#4F46E5` | Màu chủ đạo CapyGo, CTA, biểu đồ chính, badge AI |
 | `Brand / Primary Light` | `#6366F1` | Gradient đầu sidebar, điểm scatter bình thường |
 | `Brand / Primary Soft` | `#EEF2FF` | Nền AI Insight Banner, pill badge thông tin |
 | `Brand / Sky Accent` | `#0EA5E9` | Điểm nhấn gradient thương hiệu, danh mục Di chuyển |
@@ -71,7 +71,7 @@ Lấy cảm hứng từ các ứng dụng FinTech hiện đại (*Fintrack, Lume
 ## 3. Kiến trúc bố cục 4 màn hình (Wireframe Blueprints)
 
 ### Layout dùng chung — Persistent Sidebar (`280px`)
-1. **Brand Header Card** (Gradient `#4F46E5 → #0EA5E9`): Logo `🔎 MoneyLens AI` + Tagline.
+1. **Brand Header Card** (Gradient `#4F46E5 → #0EA5E9`): Logo `🔎 CapyGo` + Tagline.
 2. **Primary Navigation (4 màn hình):**
    - `📊 01 · Tổng quan tài chính`
    - `🍩 02 · Phân tích chi tiêu`
@@ -114,13 +114,13 @@ Lấy cảm hứng từ các ứng dụng FinTech hiện đại (*Fintrack, Lume
 - **Prompt Chips (2 hàng × 3 cột):** 6 câu hỏi gợi ý bấm là chạy ngay, nổi bật 2 câu mẫu trọng tâm:
   1. `"Tôi tiêu nhiều nhất vào đâu?"`
   2. `"Nếu tháng sau tôi mua laptop 15 triệu thì sao?"`
-- **Chat Thread:** Bong bóng hội thoại phân biệt rõ User (`🧑`) và MoneyLens AI (`🔎`), hỗ trợ Markdown + **biểu đồ Plotly nhúng trực tiếp ngay trong câu trả lời AI** + chú thích nguồn phân tích.
+- **Chat Thread:** Bong bóng hội thoại phân biệt rõ User (`🧑`) và CapyGo (`🔎`), hỗ trợ Markdown + **biểu đồ Plotly nhúng trực tiếp ngay trong câu trả lời AI** + chú thích nguồn phân tích.
 - **Bottom Sticky Input:** Ô nhập câu hỏi tự nhiên bằng tiếng Việt/tiếng Anh.
 
 ---
 
 ## 4. Hướng dẫn dựng nhanh lên Figma (Nếu cần nộp link Figma file)
-1. Tạo 1 Figma Design File mới tên **`MoneyLens AI — UI/UX System`**.
+1. Tạo 1 Figma Design File mới tên **`CapyGo — UI/UX System`**.
 2. Tạo 2 Pages trong Figma: `01 · Design System` và `02 · 4 MVP Screens (1440x900)`.
 3. Copy bảng Color Variables & Text Styles từ Mục 2 ở trên vào **Local Variables**.
 4. Mở file [figma_prototype_preview.html](./figma_prototype_preview.html) trong trình duyệt để làm mẫu trực quan (hoặc dùng plugin **html.to.design** trong Figma để import trực tiếp HTML này thành các Figma Layers chỉnh sửa được chỉ trong 30 giây!).

@@ -45,6 +45,26 @@ def get_previous_month(df: pd.DataFrame, selected_month: str) -> str | None:
     return months[idx - 1] if idx > 0 else None
 
 
+def _shift_year_month(ym: str, delta_months: int) -> str:
+    y, m = int(ym[:4]), int(ym[5:7])
+    total = (y * 12 + (m - 1)) + delta_months
+    ny, nm = divmod(total, 12)
+    return f"{ny:04d}-{nm + 1:02d}"
+
+
+def _resolve_analysis_months(df: pd.DataFrame, selected_month: str) -> tuple[list[str] | None, list[str]]:
+    """Return `(active_months_or_None, prev_months)` supporting `'ALL'`, `'LAST3'`, and `'YYYY-MM'`."""
+    if df is None or df.empty or selected_month == "ALL":
+        return None, []
+    if selected_month == "LAST3":
+        anchor = str(df["year_month"].dropna().max())
+        active = [_shift_year_month(anchor, -i) for i in range(3)]
+        prev = [_shift_year_month(anchor, -i) for i in range(3, 6)]
+        return active, prev
+    prev_m = get_previous_month(df, selected_month)
+    return [selected_month], ([prev_m] if prev_m else [])
+
+
 def _next_due_from_day(latest_date: pd.Timestamp, due_day: int) -> pd.Timestamp:
     """Next calendar occurrence of `due_day` strictly after `latest_date`."""
     year, month = latest_date.year, latest_date.month
@@ -164,7 +184,8 @@ def detect_anomalies(df: pd.DataFrame, selected_month: str) -> pd.DataFrame:
     """Statistical IQR + Z-score anomaly detection per category (excluding fixed recurring bills)."""
     cols = ["date", "description", "category", "amount", "cat_avg", "ratio", "z_score", "reason"]
     exp_all = df.loc[df["type"] == "expense"].copy()
-    cur_exp = exp_all.copy() if selected_month == "ALL" else exp_all.loc[exp_all["year_month"] == selected_month].copy()
+    active_months, _ = _resolve_analysis_months(df, selected_month)
+    cur_exp = exp_all.copy() if active_months is None else exp_all.loc[exp_all["year_month"].isin(active_months)].copy()
     if cur_exp.empty:
         return pd.DataFrame(columns=cols)
 
@@ -208,7 +229,7 @@ def detect_anomalies(df: pd.DataFrame, selected_month: str) -> pd.DataFrame:
                     "cat_avg": round(mean_val),
                     "ratio": round(ratio, 1),
                     "z_score": round(z_score, 2),
-                    "reason": f"Cao gấp {ratio:.1f}x mức trung bình nhóm {vi_cat} (Z={z_score:.1f})",
+                    "reason": f"Cao gấp {ratio:.1f} lần mức trung bình nhóm {vi_cat}",
                 }
             )
 
@@ -220,7 +241,8 @@ def detect_anomalies(df: pd.DataFrame, selected_month: str) -> pd.DataFrame:
 def detect_micro_spending(df: pd.DataFrame, selected_month: str, threshold: float = 100_000) -> dict[str, Any]:
     """Identify small repeating expenses (<= 100,000 VND) that quietly drain monthly cash ('Latte Factor')."""
     exp = df.loc[df["type"] == "expense"].copy()
-    cur_exp = exp.copy() if selected_month == "ALL" else exp.loc[exp["year_month"] == selected_month].copy()
+    active_months, _ = _resolve_analysis_months(df, selected_month)
+    cur_exp = exp.copy() if active_months is None else exp.loc[exp["year_month"].isin(active_months)].copy()
     total_exp = float(cur_exp["amount"].sum())
 
     micro = cur_exp.loc[cur_exp["amount"] <= threshold].copy()
@@ -263,10 +285,11 @@ def analyze_spending(
     selected_month: str,
     fixed_expenses: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Run full Member 2 Spending Behavior Analysis for a selected month or entire history."""
+    """Run full Member 2 Spending Behavior Analysis for a selected month, LAST3, or entire history."""
     cur_exp = df.loc[df["type"] == "expense"].copy()
-    if selected_month != "ALL":
-        cur_exp = cur_exp.loc[cur_exp["year_month"] == selected_month].copy()
+    active_months, prev_months = _resolve_analysis_months(df, selected_month)
+    if active_months is not None:
+        cur_exp = cur_exp.loc[cur_exp["year_month"].isin(active_months)].copy()
 
     total_exp = float(cur_exp["amount"].sum())
     if cur_exp.empty:
@@ -280,9 +303,8 @@ def analyze_spending(
         )
         breakdown["share_pct"] = (breakdown["amount"] / total_exp * 100.0) if total_exp > 0 else 0.0
 
-        prev_month = get_previous_month(df, selected_month) if selected_month != "ALL" else None
-        if prev_month:
-            prev_exp = df.loc[(df["type"] == "expense") & (df["year_month"] == prev_month)]
+        if prev_months:
+            prev_exp = df.loc[(df["type"] == "expense") & (df["year_month"].isin(prev_months))]
             prev_map = prev_exp.groupby("category")["amount"].sum().to_dict()
             breakdown["prev_amount"] = breakdown["category"].map(lambda c: float(prev_map.get(c, 0.0)))
             breakdown["change_pct"] = np.where(
@@ -339,3 +361,94 @@ def analyze_spending(
         "micro_spending": micro_info,
         "recurring_monthly_total": float(recurring_df["avg_amount"].sum()) if not recurring_df.empty else 0.0,
     }
+
+
+def prepare_analysis_data(source: Any) -> pd.DataFrame:
+    """Load and sanitize a 5-column transaction CSV or DataFrame for standalone financial analysis."""
+    df = source.copy() if isinstance(source, pd.DataFrame) else pd.read_csv(source)
+    required_columns = ["date", "description", "amount", "type", "category"]
+    for col in required_columns:
+        if col not in df.columns:
+            raise ValueError(f"Missing column: {col}")
+
+    out = df.copy()
+    out["date"] = pd.to_datetime(out["date"], errors="coerce")
+    out["amount"] = pd.to_numeric(out["amount"], errors="coerce")
+    out["type"] = out["type"].astype(str).str.strip().str.lower()
+    out["category"] = out["category"].fillna("Uncategorized").astype(str).str.strip()
+    out.loc[out["category"] == "", "category"] = "Uncategorized"
+
+    out = out.dropna(subset=["date", "amount"])
+    out = out[(out["amount"] > 0) & (out["type"].isin(["income", "expense"]))].copy()
+    return out
+
+
+def financial_overview(df: pd.DataFrame) -> dict[str, float | int]:
+    """Compute overall income, expense, net cashflow, savings rate (%), and transaction count."""
+    if df is None or df.empty:
+        return {
+            "total_income": 0.0,
+            "total_expense": 0.0,
+            "net_cashflow": 0.0,
+            "savings_rate": 0.0,
+            "total_transactions": 0,
+        }
+    tx_type = df["type"].astype(str).str.strip().str.lower()
+    amounts = pd.to_numeric(df["amount"], errors="coerce").fillna(0.0)
+    total_income = float(amounts.loc[tx_type == "income"].sum())
+    total_expense = float(amounts.loc[tx_type == "expense"].sum())
+    net_cashflow = total_income - total_expense
+    savings_rate = (net_cashflow / total_income * 100.0) if total_income > 0 else 0.0
+    return {
+        "total_income": total_income,
+        "total_expense": total_expense,
+        "net_cashflow": net_cashflow,
+        "savings_rate": savings_rate,
+        "total_transactions": int(len(df)),
+    }
+
+
+def spending_by_category(df: pd.DataFrame) -> pd.DataFrame:
+    """Aggregate total spending, transaction count, and percentage share by category."""
+    cols = ["category", "total_spending", "transaction_count", "percentage"]
+    if df is None or df.empty:
+        return pd.DataFrame(columns=cols)
+    tx_type = df["type"].astype(str).str.strip().str.lower()
+    expenses = df.loc[tx_type == "expense"].copy()
+    if expenses.empty:
+        return pd.DataFrame(columns=cols)
+    expenses["amount"] = pd.to_numeric(expenses["amount"], errors="coerce").fillna(0.0)
+    result = (
+        expenses.groupby("category")
+        .agg(total_spending=("amount", "sum"), transaction_count=("amount", "count"))
+        .reset_index()
+    )
+    total = float(result["total_spending"].sum())
+    result["percentage"] = (result["total_spending"] / total * 100.0) if total > 0 else 0.0
+    return result.sort_values(by="total_spending", ascending=False).reset_index(drop=True)
+
+
+def monthly_cashflow(df: pd.DataFrame) -> pd.DataFrame:
+    """Compute monthly total income, total expense, and net cashflow per YYYY-MM period."""
+    cols = ["month", "total_income", "total_expense", "net_cashflow"]
+    if df is None or df.empty:
+        return pd.DataFrame(columns=cols)
+    data = df.copy()
+    data["date"] = pd.to_datetime(data["date"], errors="coerce")
+    data = data.dropna(subset=["date"])
+    if data.empty:
+        return pd.DataFrame(columns=cols)
+    data["month"] = data["date"].dt.to_period("M").astype(str)
+    tx_type = data["type"].astype(str).str.strip().str.lower()
+    amounts = pd.to_numeric(data["amount"], errors="coerce").fillna(0.0)
+    data["income_amount"] = np.where(tx_type == "income", amounts, 0.0)
+    data["expense_amount"] = np.where(tx_type == "expense", amounts, 0.0)
+    result = (
+        data.groupby("month")
+        .agg(total_income=("income_amount", "sum"), total_expense=("expense_amount", "sum"))
+        .reset_index()
+        .sort_values("month")
+        .reset_index(drop=True)
+    )
+    result["net_cashflow"] = result["total_income"] - result["total_expense"]
+    return result

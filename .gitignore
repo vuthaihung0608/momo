@@ -39,9 +39,11 @@ data/.email_sync.key
 *.db-shm
 *.sqlite3
 .cache/
+data/bill_images/
 
 # IDE & OS
 .agents/
+graphify-out/
 .vscode/
 .idea/
 .DS_Store

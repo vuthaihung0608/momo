@@ -1,4 +1,4 @@
-# MoneyLens AI — UI/UX Pro Max Master Design System
+# CapyGo — UI/UX Pro Max Master Design System
 
 > Generated using the installed **UI UX Pro Max Skill** (`.agents/skills/ui-ux-pro-max`)  
 > Target: Personal Finance AI Dashboard for Vietnamese Students & Young Professionals (Streamlit + Plotly)

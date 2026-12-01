@@ -8,17 +8,24 @@ benchmarking (Logistic Regression vs Random Forest).
 
 from __future__ import annotations
 
+from pathlib import Path
+import re
+import unicodedata
 from functools import lru_cache
 from typing import Any
 
 import numpy as np
 import pandas as pd
-from sklearn.ensemble import RandomForestClassifier
+from sklearn.compose import ColumnTransformer
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import accuracy_score, classification_report, confusion_matrix, f1_score
-from sklearn.model_selection import StratifiedKFold, cross_val_predict
+from sklearn.model_selection import StratifiedKFold, cross_val_predict, train_test_split
 from sklearn.pipeline import FeatureUnion, Pipeline
+from sklearn.preprocessing import OneHotEncoder, RobustScaler
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_SAMPLE_CSV = PROJECT_ROOT / "data" / "sample_transactions.csv"
 
 EXPENSE_CLASSES = ["Food", "Shopping", "Transport", "Bills", "Entertainment", "Other"]
 
@@ -248,14 +255,99 @@ TRAINING_CORPUS: list[tuple[str, str]] = [
     ("Gửi bưu phẩm chuyển phát nhanh về quê", "Other"),
 ]
 
-HIGH_PRECISION_RULES: list[tuple[str, list[str]]] = [
-    ("Food", ["grabfood", "shopeefood", "befood", "baemin", "highlands", "phúc long", "phuc long", "katinat", "mixue", "cơm ", "phở ", "bún ", "lẩu ", "winmart", "circle k"]),
-    ("Bills", ["thuê phòng", "thue phong", "tiền trọ", "tiền điện", "điện nước", "internet fpt", "viettel", "mobifone", "vinaphone", "4g", "5g", "evn"]),
-    ("Entertainment", ["spotify", "netflix", "icloud", "youtube premium", "cgv", "lotte cinema", "galaxy cinema", "boardgame", "bida", "karaoke", "steam"]),
-    ("Transport", ["grabbike", "grabcar", "xanh sm", "petrolimex", "đổ xăng", "xe buýt", "metro", "gửi xe"]),
-    ("Shopping", ["shopee", "tiktok shop", "lazada", "tiki", "uniqlo", "zara", "h&m", "skincare"]),
-    ("Other", ["fahasa", "giáo trình", "học phí", "lệ phí thi", "30shine", "cắt tóc", "long châu", "pharmacity", "nhà thuốc", "quà tặng"]),
+# Priority-ordered semantic disambiguation rules (evaluated on normalized unaccented word-padded text
+# so BOTH accented Vietnamese, unaccented bank transfer memos, and colloquial abbreviations match!)
+# NOTE: Food delivery ('grabfood', 'shopeefood') intentionally precedes generic 'grab' / 'shopee'.
+SEMANTIC_DISAMBIGUATION_RULES: list[tuple[str, tuple[str, ...]]] = [
+    (
+        "Food",
+        (
+            "grabfood", "shopeefood", "befood", "baemin", "gofood",
+            "highlands", "phuc long", "katinat", "starbucks", "the coffee house", "cheese coffee",
+            "mixue", "gong cha", "koi the", "tocotoco", "phe la",
+            "haidilao", "gogi", "kichi", "manwah", "kfc", "lotteria", "jollibee", "pizza",
+            "winmart", "circle k", "gs25", "familymart", "bach hoa xanh", "di cho", "sieu thi",
+            "an sang", "an trua", "an toi", "an dem", "an vat", "an uong", "an pho", "an bun", "an com", "an lau", "an nuong",
+            "tien an", "di an", "an$",
+            "pho ", "pho$", "bun ", "bun$", "com tam", "com ga", "com suon", "com trua", "com van phong", "com binh dan",
+            "banh mi", "banh cuon", "banh trang", "hu tieu", "mi cay", "mi quang", "chao ", "xoi ",
+            "tra sua", "tra dao", "ca phe", "cafe", "coffee", " cf ", "lau ", "nuong bbq", "nhau ", "bia ",
+        ),
+    ),
+    (
+        "Bills",
+        (
+            "thue phong", "thue nha", "tien tro", "phong tro", "tien phong", "tien nha", "chu tro", "chu nha",
+            "tien dien", "dien nuoc", "tien nuoc", "evn", "hoa don dien", "hoa don nuoc",
+            "internet", "wifi", "cap quang", "fpt telecom", "cuoc fpt", "vnpt", "viettel", "mobifone", "vinaphone",
+            "4g", "5g", "nap dt", "nap dien thoai", "the cao", "cuoc di dong", "tra sau",
+            "tien rac", "phi quan ly", "phi chung cu", "tien gas", "truyen hinh cap", "the tin dung", "tra gop",
+        ),
+    ),
+    (
+        "Entertainment",
+        (
+            "spotify", "netflix", "icloud", "youtube premium", "apple music", "vieon", "fpt play", "chatgpt plus",
+            "cgv", "lotte cinema", "galaxy cinema", "beta cinema", "bhd star", "xem phim", "ve phim",
+            "boardgame", "bida", "bi a", "karaoke", "hat karaoke", "steam", "nap game", "quan net", "choi game",
+            "cau long", "san bong", "bong da", "pickeball", "pickleball", "gym", "yoga", "bowling",
+            "concert", "liveshow", "trien lam", "du lich", "cam trai", "homestay",
+        ),
+    ),
+    (
+        "Transport",
+        (
+            "grabbike", "grabcar", "grab ", "xanh sm", "xanhsm", "bebike", "becar", "gojek", "uber",
+            "mai linh", "vinasun", "taxi", "xe om", "dat xe", "cuoc xe",
+            "petrolimex", "pvoil", "do xang", "xang ", "xang$", "dau diesel",
+            "xe buyt", "xe bus", "metro", "tau dien", "ve xe", "phuong trang", "ve tau", "ve may bay",
+            "gui xe", "bai xe", "giu xe", "thay nhot", "sua xe", "rua xe", "va lop", "va xe", "bao duong xe",
+            "vetc", "epass", "tram thu phi",
+        ),
+    ),
+    (
+        "Shopping",
+        (
+            "shopee", "tiktok shop", "tiktokshop", "lazada", "tiki", "sendo", "taobao",
+            "uniqlo", "zara", "h&m", "routine", "coolmate", "yody",
+            "cellphones", "the gioi di dong", "tgdd", "fpt shop", "phong vu", "gearvn",
+            "guardian", "hasaki", "watsons", "sociolla", "skincare", "my pham", "son moi", "kem chong nang", "sua rua mat",
+            "quan ao", "mua ao", "ao thun", "ao khoac", "so mi", "quan jean", "giay ", "sneaker", "dep ",
+            "tui xach", "balo", "tai nghe", "ban phim", "chuot ", "op lung", "sac du phong", "cap sac", "do gia dung",
+        ),
+    ),
+    (
+        "Other",
+        (
+            "fahasa", "nha sach", "giao trinh", "hoc phi", "le phi", "toeic", "ielts", "coursera", "udemy", "khoa hoc",
+            "in an", "photocopy", "van phong pham",
+            "30shine", "cat toc", "goi dau", "tiem toc", "barber",
+            "long chau", "pharmacity", "an khang", "nha thuoc", "mua thuoc", "thuoc cam", "vitamin",
+            "kham benh", "benh vien", "phong kham", "nha khoa", "kham rang",
+            "qua tang", "sinh nhat", "mung cuoi", "phong bi", "dam cuoi", "lich su", "li xi",
+            "quy lop", "quy nhom", "tu thien", "ung ho", "quyen gop",
+            "giat ui", "giat say", "sua laptop", "ve sinh laptop", "buu dien", "chuyen phat",
+            "tra no", "cho vay", "cho muon", " vay ", "vay$", " muon ", "muon$", "bieu ", "bắn cho", "ban cho",
+        ),
+    ),
 ]
+
+
+def strip_vietnamese_accents(text: str) -> str:
+    """Convert Vietnamese string to lowercase ASCII (preserving word spacing) for robust matching."""
+    s = str(text or "").replace("đ", "d").replace("Đ", "D")
+    nfd = unicodedata.normalize("NFD", s)
+    no_marks = "".join(ch for ch in nfd if unicodedata.category(ch) != "Mn")
+    return re.sub(r"\s+", " ", no_marks.lower()).strip()
+
+
+def _matches_rule_token(padded_ascii: str, raw_ascii: str, token: str) -> bool:
+    if token.endswith("$"):
+        stem = token[:-1].strip()
+        return raw_ascii.endswith(f" {stem}") or raw_ascii == stem
+    if token.startswith(" ") or token.endswith(" "):
+        return token in padded_ascii
+    return bool(re.search(rf"(?<![a-z0-9]){re.escape(token)}(?![a-z0-9])", raw_ascii))
 
 
 def _build_vectorizer() -> FeatureUnion:
@@ -277,6 +369,8 @@ def _build_logreg_pipeline() -> Pipeline:
 
 
 def _build_rf_pipeline() -> Pipeline:
+    from sklearn.ensemble import RandomForestClassifier
+
     return Pipeline(
         [
             ("features", _build_vectorizer()),
@@ -285,9 +379,124 @@ def _build_rf_pipeline() -> Pipeline:
     )
 
 
+def _build_multifeature_pipeline() -> Pipeline:
+    """Multi-feature ColumnTransformer pipeline using description TF-IDF + RobustScaler(amount) + OneHotEncoder(type)."""
+    preprocessor = ColumnTransformer(
+        transformers=[
+            (
+                "text",
+                FeatureUnion(
+                    [
+                        ("word", TfidfVectorizer(ngram_range=(1, 2), sublinear_tf=True)),
+                        ("char", TfidfVectorizer(analyzer="char_wb", ngram_range=(2, 4), sublinear_tf=True)),
+                    ]
+                ),
+                "description",
+            ),
+            ("num", RobustScaler(), ["amount"]),
+            ("cat", OneHotEncoder(handle_unknown="ignore"), ["type"]),
+        ]
+    )
+    return Pipeline(
+        [
+            ("preprocessor", preprocessor),
+            (
+                "classifier",
+                LogisticRegression(
+                    C=3.0,
+                    max_iter=2000,
+                    class_weight="balanced",
+                    random_state=42,
+                ),
+            ),
+        ]
+    )
+
+
+def classify_confidence_level(confidence: float) -> str:
+    """Map numeric prediction confidence (0-1) to High / Medium / Low tier."""
+    conf = float(confidence)
+    if conf >= 0.8:
+        return "High"
+    if conf >= 0.5:
+        return "Medium"
+    return "Low"
+
+
+def clean_labeled_data(df: pd.DataFrame) -> pd.DataFrame:
+    """Validate and clean labeled transaction data for multi-feature ML training/evaluation."""
+    out = df.copy()
+    required_columns = ["description", "amount", "type", "category"]
+    for col in required_columns:
+        if col not in out.columns:
+            raise ValueError(f"Missing column: {col}")
+
+    out["description"] = out["description"].fillna("").astype(str).str.strip().str.lower()
+    out["type"] = out["type"].fillna("").astype(str).str.strip().str.lower()
+    out["amount"] = pd.to_numeric(out["amount"], errors="coerce")
+    out["category"] = out["category"].fillna("").astype(str).str.strip()
+
+    out = out[
+        (out["description"] != "")
+        & (out["type"] != "")
+        & (out["category"] != "")
+        & (out["amount"].notna())
+    ].copy()
+    out = out[np.isfinite(out["amount"])].copy()
+    return out
+
+
+def _resolve_labeled_df(source: str | Path | pd.DataFrame | None = None) -> pd.DataFrame:
+    if isinstance(source, pd.DataFrame):
+        return clean_labeled_data(source)
+    path = Path(source) if source is not None else DEFAULT_SAMPLE_CSV
+    if not path.exists():
+        raise FileNotFoundError(f"Training dataset not found: {path}")
+    return clean_labeled_data(pd.read_csv(path))
+
+
+def train_classifier(file_path: str | Path | pd.DataFrame | None = None) -> Pipeline:
+    """Train the multi-feature (description + amount + type) Logistic Regression classifier."""
+    df = _resolve_labeled_df(file_path)
+    if df.empty or df["category"].nunique() < 2:
+        raise ValueError("Not enough labeled data to train the model!")
+    X = df[["description", "amount", "type"]]
+    y = df["category"]
+    model = _build_multifeature_pipeline()
+    model.fit(X, y)
+    return model
+
+
+def predict_category(
+    model: Pipeline,
+    description: str,
+    amount: float,
+    transaction_type: str = "expense",
+) -> dict[str, Any]:
+    """Predict category and confidence tier using a trained multi-feature classifier."""
+    transaction = pd.DataFrame(
+        {
+            "description": [str(description or "").strip().lower()],
+            "amount": [float(amount)],
+            "type": [str(transaction_type or "expense").strip().lower()],
+        }
+    )
+    probabilities = model.predict_proba(transaction)[0]
+    best_index = int(np.argmax(probabilities))
+    category = str(model.classes_[best_index])
+    confidence = float(probabilities[best_index])
+    level = classify_confidence_level(confidence)
+    return {
+        "category": category,
+        "confidence": confidence,
+        "confidence_level": level,
+        "needs_confirmation": bool(confidence < 0.5),
+    }
+
+
 @lru_cache(maxsize=1)
 def get_trained_classifier() -> Pipeline:
-    """Train and cache the Scikit-learn TF-IDF + LogisticRegression classifier."""
+    """Train and cache the Scikit-learn TF-IDF + LogisticRegression text corpus classifier."""
     texts = [t for t, _ in TRAINING_CORPUS]
     labels = [y for _, y in TRAINING_CORPUS]
     pipe = _build_logreg_pipeline()
@@ -295,30 +504,109 @@ def get_trained_classifier() -> Pipeline:
     return pipe
 
 
-def predict_single_transaction(description: str, tx_type: str = "expense") -> tuple[str, float, str]:
-    """Predict category, confidence score (0-1), and method for one transaction."""
-    if tx_type == "income":
+@lru_cache(maxsize=1)
+def get_multifeature_classifier() -> Pipeline | None:
+    """Train and cache the multi-feature (description + amount + type) classifier on the sample dataset."""
+    if not DEFAULT_SAMPLE_CSV.exists():
+        return None
+    try:
+        return train_classifier(DEFAULT_SAMPLE_CSV)
+    except Exception:
+        return None
+
+
+def predict_single_transaction(
+    description: str,
+    tx_type: str = "expense",
+    amount: float | None = None,
+) -> tuple[str, float, str]:
+    """Predict category, confidence score (0-1), and method for one transaction.
+
+    Combines:
+    1. Text-only 216-sample Vietnamese/English corpus TF-IDF + Logistic Regression
+    2. Multi-feature ColumnTransformer (description TF-IDF + RobustScaler(amount) + OneHotEncoder(type))
+       when `amount` is provided
+    3. Priority-ordered Vietnamese semantic disambiguation rules
+    """
+    tx_norm = str(tx_type or "expense").strip().lower()
+    if tx_norm == "income":
         return "Income", 1.0, "Rule (Income)"
 
-    text_lower = f" {str(description).lower().strip()} "
+    raw_desc = str(description or "").strip()
+    raw_ascii = strip_vietnamese_accents(raw_desc)
+    padded_ascii = f" {raw_ascii} "
+
     clf = get_trained_classifier()
-    probs = clf.predict_proba([str(description)])[0]
-    classes = list(clf.classes_)
-    best_idx = int(np.argmax(probs))
-    ml_label = classes[best_idx]
-    ml_conf = float(probs[best_idx])
+    text_probs = clf.predict_proba([raw_desc])[0]
+    text_classes = [str(c) for c in clf.classes_]
+    prob_map: dict[str, float] = {cls: float(p) for cls, p in zip(text_classes, text_probs)}
 
-    for rule_cat, keywords in HIGH_PRECISION_RULES:
-        if any(kw in text_lower for kw in keywords):
+    used_multifeature = False
+    if amount is not None:
+        try:
+            amt_val = float(amount)
+        except (TypeError, ValueError):
+            amt_val = -1.0
+        if np.isfinite(amt_val) and amt_val > 0:
+            mf_clf = get_multifeature_classifier()
+            if mf_clf is not None:
+                tx_frame = pd.DataFrame(
+                    {
+                        "description": [raw_desc.lower()],
+                        "amount": [amt_val],
+                        "type": [tx_norm],
+                    }
+                )
+                mf_probs = mf_clf.predict_proba(tx_frame)[0]
+                mf_classes = [str(c) for c in mf_clf.classes_]
+                # Keep only expense classes when tx_type == 'expense' and renormalize
+                exp_mf = {c: float(p) for c, p in zip(mf_classes, mf_probs) if c != "Income"}
+                exp_total = sum(exp_mf.values())
+                if exp_total > 0:
+                    used_multifeature = True
+                    all_cats = sorted(set(prob_map.keys()) | set(exp_mf.keys()))
+                    prob_map = {
+                        c: 0.45 * prob_map.get(c, 0.0) + 0.55 * (exp_mf.get(c, 0.0) / exp_total)
+                        for c in all_cats
+                    }
+
+    ml_label = max(prob_map, key=prob_map.get)
+    ml_conf = float(prob_map[ml_label])
+
+    for rule_cat, tokens in SEMANTIC_DISAMBIGUATION_RULES:
+        if any(_matches_rule_token(padded_ascii, raw_ascii, tok) for tok in tokens):
             if rule_cat == ml_label:
-                return ml_label, min(0.99, max(ml_conf, 0.94)), "ML + Rule Agreement"
-            return rule_cat, max(0.92, ml_conf), "Hybrid Rule Override"
+                method = "ML (Multi-Feature) + Semantic Agreement" if used_multifeature else "ML + Semantic Agreement"
+                return ml_label, min(0.99, max(ml_conf, 0.95)), method
+            return rule_cat, max(0.93, ml_conf), "Semantic NLU + ML"
 
-    return ml_label, round(ml_conf, 3), "Scikit-learn ML"
+    method = "Scikit-learn Multi-Feature ML" if used_multifeature else "Scikit-learn ML"
+    return ml_label, round(ml_conf, 3), method
+
+
+def predict_transaction_detail(
+    description: str,
+    amount: float | None = None,
+    tx_type: str = "expense",
+    model: Pipeline | None = None,
+) -> dict[str, Any]:
+    """Return structured prediction including `confidence_level` (High/Medium/Low) and `needs_confirmation`."""
+    if model is not None:
+        res = predict_category(model, description, float(amount or 0.0), tx_type)
+        res["method"] = "Custom Multi-Feature ML"
+        return res
+    cat, conf, method = predict_single_transaction(description, tx_type=tx_type, amount=amount)
+    return {
+        "category": cat,
+        "confidence": float(conf),
+        "confidence_level": classify_confidence_level(conf),
+        "needs_confirmation": bool(conf < 0.5),
+        "method": method,
+    }
 
 
 def categorize_transactions(df: pd.DataFrame) -> pd.DataFrame:
-    """Fill missing/blank `category` cells using the trained Scikit-learn ML + Hybrid pipeline."""
+    """Fill missing/blank `category` cells using the trained Scikit-learn Multi-Feature ML + Hybrid pipeline."""
     out = df.copy()
     if "is_auto_categorized" not in out.columns:
         out["is_auto_categorized"] = (out["category"].fillna("").astype(str).str.strip() == "") & (out["type"] == "expense")
@@ -326,40 +614,158 @@ def categorize_transactions(df: pd.DataFrame) -> pd.DataFrame:
         out["category_confidence"] = 1.0
     if "categorization_method" not in out.columns:
         out["categorization_method"] = "User Provided"
+    if "confidence_level" not in out.columns:
+        out["confidence_level"] = out["category_confidence"].map(classify_confidence_level)
+    if "needs_confirmation" not in out.columns:
+        out["needs_confirmation"] = out["category_confidence"].astype(float) < 0.5
 
     out.loc[out["type"] == "income", "category"] = "Income"
     out.loc[out["type"] == "income", "category_confidence"] = 1.0
+    out.loc[out["type"] == "income", "confidence_level"] = "High"
+    out.loc[out["type"] == "income", "needs_confirmation"] = False
 
     blank_mask = (out["type"] == "expense") & (out["category"].fillna("").astype(str).str.strip() == "")
     if blank_mask.any():
-        preds, confs, methods = [], [], []
-        for desc, tx_type in zip(out.loc[blank_mask, "description"], out.loc[blank_mask, "type"]):
-            cat, conf, method = predict_single_transaction(desc, tx_type)
+        preds, confs, methods, levels, confirms = [], [], [], [], []
+        amounts_iter = out.loc[blank_mask, "amount"] if "amount" in out.columns else [None] * int(blank_mask.sum())
+        for desc, tx_type, amt in zip(
+            out.loc[blank_mask, "description"],
+            out.loc[blank_mask, "type"],
+            amounts_iter,
+        ):
+            cat, conf, method = predict_single_transaction(desc, tx_type, amount=amt)
             preds.append(cat)
             confs.append(conf)
             methods.append(method)
+            levels.append(classify_confidence_level(conf))
+            confirms.append(bool(conf < 0.5))
         out.loc[blank_mask, "category"] = preds
         out.loc[blank_mask, "category_confidence"] = confs
         out.loc[blank_mask, "categorization_method"] = methods
+        out.loc[blank_mask, "confidence_level"] = levels
+        out.loc[blank_mask, "needs_confirmation"] = confirms
         out.loc[blank_mask, "is_auto_categorized"] = True
 
     return out
 
 
+def evaluate_multifeature_classifier(
+    train_data: str | Path | pd.DataFrame | None = None,
+    check_data: str | Path | pd.DataFrame | None = None,
+    test_size: float = 0.2,
+    random_state: int = 42,
+) -> dict[str, Any]:
+    """Evaluate the multi-feature (description + amount + type) classifier with stratified split & optional external check."""
+    df_train = _resolve_labeled_df(train_data)
+    if df_train.empty:
+        raise ValueError("No valid training data available!")
+
+    X = df_train[["description", "amount", "type"]]
+    y = df_train["category"]
+
+    class_counts = y.value_counts()
+    if int(class_counts.min()) < 2:
+        raise ValueError("Each category requires at least 2 samples for stratified Train/Test split.")
+
+    X_train, X_test, y_train, y_test = train_test_split(
+        X,
+        y,
+        test_size=test_size,
+        random_state=random_state,
+        stratify=y,
+    )
+    model = _build_multifeature_pipeline()
+    model.fit(X_train, y_train)
+    y_pred = model.predict(X_test)
+    labels = [str(c) for c in model.classes_]
+
+    result: dict[str, Any] = {
+        "train_total_rows": int(len(df_train)),
+        "category_counts": {str(k): int(v) for k, v in class_counts.items()},
+        "test_accuracy": round(float(accuracy_score(y_test, y_pred)), 4),
+        "test_accuracy_pct": round(float(accuracy_score(y_test, y_pred)) * 100.0, 2),
+        "test_macro_f1": round(float(f1_score(y_test, y_pred, average="macro", zero_division=0)), 4),
+        "test_weighted_f1": round(float(f1_score(y_test, y_pred, average="weighted", zero_division=0)), 4),
+        "test_classification_report": classification_report(y_test, y_pred, output_dict=True, zero_division=0),
+        "test_confusion_matrix": confusion_matrix(y_test, y_pred, labels=labels).tolist(),
+        "labels": labels,
+        "model": model,
+    }
+
+    if check_data is not None:
+        df_check = _resolve_labeled_df(check_data)
+        if df_check.empty:
+            raise ValueError("Check dataset has no valid labeled transactions!")
+
+        X_check = df_check[["description", "amount", "type"]]
+        y_check = df_check["category"]
+        unknown_categories = sorted(set(y_check.unique()) - set(labels))
+
+        y_check_pred = model.predict(X_check)
+        check_probs = model.predict_proba(X_check)
+        check_confidences = check_probs.max(axis=1)
+        correct_mask = y_check.to_numpy() == y_check_pred
+
+        analysis_df = df_check.copy()
+        analysis_df["predicted_category"] = y_check_pred
+        analysis_df["confidence"] = check_confidences
+        analysis_df["confidence_level"] = [classify_confidence_level(c) for c in check_confidences]
+        analysis_df["needs_confirmation"] = analysis_df["confidence"] < 0.5
+        analysis_df["is_correct"] = correct_mask
+
+        # Signed amount export format (expense negative, income positive)
+        predicted_results_df = analysis_df[["description", "amount", "type", "predicted_category"]].copy()
+        predicted_results_df.loc[predicted_results_df["type"] == "expense", "amount"] = (
+            -predicted_results_df.loc[predicted_results_df["type"] == "expense", "amount"].abs()
+        )
+        predicted_results_df.loc[predicted_results_df["type"] == "income", "amount"] = (
+            predicted_results_df.loc[predicted_results_df["type"] == "income", "amount"].abs()
+        )
+        predicted_results_df = predicted_results_df[["description", "amount", "predicted_category"]]
+
+        wrong_df = analysis_df.loc[~analysis_df["is_correct"]].copy()
+        conf_counts = {str(k): int(v) for k, v in analysis_df["confidence_level"].value_counts().items()}
+        conf_acc = {
+            str(k): round(float(v), 4)
+            for k, v in analysis_df.groupby("confidence_level", observed=False)["is_correct"].mean().items()
+        }
+
+        result["check_evaluation"] = {
+            "total_count": int(len(df_check)),
+            "correct_count": int(correct_mask.sum()),
+            "accuracy": round(float(accuracy_score(y_check, y_check_pred)), 4),
+            "accuracy_pct": round(float(accuracy_score(y_check, y_check_pred)) * 100.0, 2),
+            "macro_f1": round(float(f1_score(y_check, y_check_pred, average="macro", zero_division=0)), 4),
+            "weighted_f1": round(float(f1_score(y_check, y_check_pred, average="weighted", zero_division=0)), 4),
+            "unknown_categories": unknown_categories,
+            "confidence_distribution": conf_counts,
+            "accuracy_by_confidence": conf_acc,
+            "prediction_analysis": analysis_df,
+            "predicted_results": predicted_results_df,
+            "wrong_predictions": wrong_df,
+        }
+
+    return result
+
+
 @lru_cache(maxsize=1)
 def evaluate_categorization_model() -> dict[str, Any]:
-    """Run 5-fold Stratified Cross-Validation benchmarking Logistic Regression vs Random Forest."""
+    """Run 5-fold Stratified Cross-Validation benchmarking Logistic Regression vs Random Forest + Multi-Feature check."""
     texts = [t for t, _ in TRAINING_CORPUS]
     labels = [y for _, y in TRAINING_CORPUS]
     cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=42)
 
     lr_preds = cross_val_predict(_build_logreg_pipeline(), texts, labels, cv=cv)
-    rf_preds = cross_val_predict(_build_rf_pipeline(), texts, labels, cv=cv)
-
     lr_acc = float(accuracy_score(labels, lr_preds))
     lr_f1 = float(f1_score(labels, lr_preds, average="macro"))
-    rf_acc = float(accuracy_score(labels, rf_preds))
-    rf_f1 = float(f1_score(labels, rf_preds, average="macro"))
+
+    try:
+        rf_preds = cross_val_predict(_build_rf_pipeline(), texts, labels, cv=cv)
+        rf_acc = float(accuracy_score(labels, rf_preds))
+        rf_f1 = float(f1_score(labels, rf_preds, average="macro"))
+    except Exception:
+        rf_acc = 0.0
+        rf_f1 = 0.0
 
     report_dict = classification_report(labels, lr_preds, labels=EXPENSE_CLASSES, output_dict=True, zero_division=0)
     per_class = [
@@ -374,8 +780,22 @@ def evaluate_categorization_model() -> dict[str, Any]:
     ]
     cm = confusion_matrix(labels, lr_preds, labels=EXPENSE_CLASSES).tolist()
 
+    mf_summary: dict[str, Any] | None = None
+    if DEFAULT_SAMPLE_CSV.exists():
+        try:
+            mf_res = evaluate_multifeature_classifier(DEFAULT_SAMPLE_CSV)
+            mf_summary = {
+                "train_total_rows": mf_res["train_total_rows"],
+                "test_accuracy_pct": mf_res["test_accuracy_pct"],
+                "test_macro_f1": mf_res["test_macro_f1"],
+                "test_weighted_f1": mf_res["test_weighted_f1"],
+                "labels": mf_res["labels"],
+            }
+        except Exception:
+            mf_summary = None
+
     return {
-        "active_model": "TF-IDF (Word + Char N-gram) + Logistic Regression",
+        "active_model": "TF-IDF (Word + Char N-gram) + Amount/Type Multi-Feature Logistic Regression",
         "corpus_size": len(TRAINING_CORPUS),
         "cv_folds": 5,
         "accuracy_pct": round(lr_acc * 100, 1),
@@ -385,4 +805,5 @@ def evaluate_categorization_model() -> dict[str, Any]:
         "per_class": per_class,
         "confusion_matrix": cm,
         "classes": EXPENSE_CLASSES,
+        "multifeature_eval": mf_summary,
     }

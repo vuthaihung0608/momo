@@ -1,4 +1,4 @@
-# 06. Hợp đồng Tích hợp (Integration Contract) & Quy trình Git nhóm — MoneyLens AI
+# 06. Hợp đồng Tích hợp (Integration Contract) & Quy trình Git nhóm — CapyGo
 
 > **Phụ trách:** Member 1 — Product & Frontend (`Product Owner`)  
 > **Mục tiêu:** Giúp **Member 2 (Data & AI)** và **Member 3 (Backend & Integration)** ghép code `src/*.py` và `data/sample_transactions.csv` vào giao diện Streamlit của Member 1 **không xung đột Git (zero merge conflict)** và chạy mượt ngay lập tức.
