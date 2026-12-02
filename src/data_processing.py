@@ -58,7 +58,7 @@ CATEGORY_ALIASES: dict[str, str] = {
 }
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_DB_PATH = PROJECT_ROOT / "data" / "moneylens.db"
+DEFAULT_DB_PATH = Path(os.getenv("MONEYLENS_DB_PATH") or (PROJECT_ROOT / "data" / "moneylens.db"))
 SEED_DATA_PATH = PROJECT_ROOT / "data" / "sample_transactions.csv"
 FERNET_KEY_PATH = PROJECT_ROOT / "data" / ".email_sync.key"
 MAX_BILL_IMAGE_BYTES = 8 * 1024 * 1024
@@ -374,6 +374,15 @@ def init_db(db_path: Path = DEFAULT_DB_PATH) -> Path:
             """
         )
         conn.commit()
+    from src.auth import ensure_auth_schema
+    from src.avatar_store import ensure_avatar_schema
+    from src.chat_store import ensure_chat_schema
+    from src.income_store import ensure_income_schema
+
+    ensure_auth_schema(db_path)
+    ensure_avatar_schema(db_path)
+    ensure_chat_schema(db_path)
+    ensure_income_schema(db_path)
     return db_path
 
 

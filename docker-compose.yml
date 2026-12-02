@@ -1,0 +1,22 @@
+services:
+  capygo:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: capygo:latest
+    container_name: capygo
+    restart: unless-stopped
+    ports:
+      - "8501:8501"
+      - "8502:8502"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      - TZ=Asia/Ho_Chi_Minh
+      - WEBHOOK_PORT=8502
+    volumes:
+      - capygo_data:/app/data
+
+volumes:
+  capygo_data:

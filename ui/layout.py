@@ -17,12 +17,24 @@ from src.auth import (
     create_user_session,
     delete_user_session,
     get_google_oauth_url,
+    get_user_by_id,
     is_google_oauth_configured,
-    list_google_accounts,
     regenerate_webhook_token,
     register_user,
+    resolve_recent_device_accounts,
+    revoke_all_user_sessions,
     sign_in_with_google_profile,
     update_user_profile,
+    validate_session_token,
+)
+from src.avatar_store import (
+    CAPYGO_AVATAR_PRESETS,
+    build_crop_preview_data_uri,
+    get_preset_avatar_data_uri,
+    remove_user_avatar_step,
+    render_user_avatar_html,
+    save_uploaded_user_avatar,
+    select_preset_user_avatar,
 )
 from src.capture import (
     SAMPLE_BANK_NOTIFICATIONS,
@@ -48,6 +60,16 @@ from src.email_bank_sync import (
 from src.webhook_server import (
     get_webhook_base_url,
     send_live_test_webhook,
+)
+from ui.browser_bridge import (
+    clear_recent_account_token,
+    get_request_user_agent,
+    queue_session_cookie_clear,
+    queue_session_cookie_write,
+    read_recent_accounts_cookie,
+    read_session_cookie,
+    remove_recent_account_entry,
+    upsert_recent_account_entry,
 )
 from ui.i18n import cat_label, fmt_month_label, t
 from ui.icons import brand_logo_svg, capygo_logo_html, google_logo_svg, icon_svg
@@ -130,9 +152,19 @@ def is_any_dialog_open() -> bool:
         st.session_state.get("show_quick_capture_modal")
         or st.session_state.get("show_bank_preview_modal")
         or st.session_state.get("show_profile_modal")
+        or st.session_state.get("show_logout_confirm_modal")
         or st.session_state.get("active_bill_modal_tx") is not None
         or st.session_state.get("pending_delete_tx_id") is not None
     )
+
+
+def _close_all_dialogs() -> None:
+    st.session_state["show_quick_capture_modal"] = False
+    st.session_state["show_bank_preview_modal"] = False
+    st.session_state["show_profile_modal"] = False
+    st.session_state["show_logout_confirm_modal"] = False
+    st.session_state.pop("active_bill_modal_tx", None)
+    st.session_state.pop("pending_delete_tx_id", None)
 
 
 def _set_language(new_lang: str) -> None:
@@ -191,11 +223,8 @@ def _toggle_theme_mode() -> None:
 def open_quick_capture_modal(tab: str = "quick") -> None:
     """Open the `+ Ghi nhanh` dialog on the requested tab ('quick' | 'bill' | 'bank') without nesting."""
     clean_tab = tab if tab in ("quick", "bill", "bank") else "quick"
+    _close_all_dialogs()
     st.session_state["pending_qc_tab"] = clean_tab
-    st.session_state["show_bank_preview_modal"] = False
-    st.session_state["show_profile_modal"] = False
-    st.session_state.pop("active_bill_modal_tx", None)
-    st.session_state.pop("pending_delete_tx_id", None)
     st.session_state["show_quick_capture_modal"] = True
 
 
@@ -211,30 +240,68 @@ def _dismiss_profile_modal() -> None:
     st.session_state["show_profile_modal"] = False
 
 
-def _reset_session_for_user(user: dict, lang: str) -> None:
+def _dismiss_logout_confirm_modal() -> None:
+    st.session_state["show_logout_confirm_modal"] = False
+
+
+def _reset_session_for_user(
+    user: dict,
+    lang: str,
+    *,
+    remember_me: bool = True,
+    existing_token: str = "",
+) -> None:
+    """Establish clean per-user session state, SHA-256 session token, and browser cookies (zero cross-user leakage)."""
+    uid = int(user["id"])
     st.session_state["current_user"] = user
     st.session_state["monthly_budget"] = int(user["monthly_budget"])
-    ai_cfg = get_user_ai_config(int(user["id"]))
-    st.session_state["gemini_api_key"] = ai_cfg["api_key"]
+    ai_cfg = get_user_ai_config(uid)
+    st.session_state["gemini_api_key"] = ai_cfg["api_key"] or os.getenv("GEMINI_API_KEY", "")
     st.session_state["ai_provider"] = ai_cfg["provider"]
+    st.session_state["_loaded_ai_uid"] = uid
     st.session_state["force_reload_db"] = True
     st.session_state["selected_month"] = None
     for k in (
+        "transactions_df",
         "db_sync_sig",
         "pending_bill",
         "pending_bill_bytes",
         "pending_bank",
         "bank_sync_preview",
         "active_bill_modal_tx",
+        "pending_delete_tx_id",
         "settings_budget_text",
         "pending_settings_budget_text",
         "settings_ai_test_feedback",
+        "active_chat_session_id",
+        "chat_draft_mode",
+        "chat_msg_limit",
+        "chat_search_query",
+        "chat_pending_error",
+        "chat_confirm_clear_all",
+        "av_studio_open",
+        "finc_form_mode",
+        "finc_edit_id",
+        "auth_reauth_uid",
+        "auth_confirm_forget_uid",
+        "auth_notice_msg",
     ):
         st.session_state.pop(k, None)
-    st.session_state["show_bank_preview_modal"] = False
-    st.session_state["show_quick_capture_modal"] = False
-    st.session_state["show_profile_modal"] = False
-    st.query_params["sid"] = create_user_session(user["id"])
+    _close_all_dialogs()
+    st.query_params.pop("chat", None)
+    st.query_params.pop("sid", None)
+
+    raw_tok = str(existing_token or "").strip()
+    if not raw_tok:
+        raw_tok = create_user_session(
+            uid,
+            remember_me=bool(remember_me),
+            user_agent=get_request_user_agent(),
+        )
+    st.session_state["active_session_token"] = raw_tok
+    queue_session_cookie_write(raw_tok, remember_me=bool(remember_me))
+    upsert_recent_account_entry(uid, device_token=(raw_tok if remember_me else ""))
+
     display = user["full_name"] or user["email"]
     st.session_state["chat_messages"] = [
         {
@@ -251,14 +318,32 @@ def _reset_session_for_user(user: dict, lang: str) -> None:
     ]
 
 
-def _sign_out_user() -> None:
-    sid = st.query_params.get("sid")
-    sid_str = sid[0] if isinstance(sid, list) else str(sid or "")
-    if sid_str:
-        delete_user_session(sid_str)
+def _sign_out_user(*, all_devices: bool = False, keep_recent: bool = True) -> None:
+    """Revoke session token(s) in SQLite, clear session cookies/query params, and wipe all user memory."""
+    cur_user = st.session_state.get("current_user")
+    uid = int(cur_user["id"]) if isinstance(cur_user, dict) and cur_user.get("id") else 0
+    active_tok = str(st.session_state.get("active_session_token") or read_session_cookie() or "").strip()
+
+    if all_devices and uid > 0:
+        revoke_all_user_sessions(uid)
+    elif active_tok:
+        delete_user_session(active_tok)
+
+    if uid > 0:
+        if keep_recent:
+            clear_recent_account_token(uid)
+        else:
+            rem_tok = remove_recent_account_entry(uid)
+            if rem_tok:
+                delete_user_session(rem_tok)
+
+    queue_session_cookie_clear()
     st.query_params.pop("sid", None)
+    st.query_params.pop("chat", None)
     for k in (
         "current_user",
+        "active_session_token",
+        "_loaded_ai_uid",
         "transactions_df",
         "selected_month",
         "db_sync_sig",
@@ -271,16 +356,118 @@ def _sign_out_user() -> None:
         "show_bank_preview_modal",
         "show_quick_capture_modal",
         "show_profile_modal",
+        "show_logout_confirm_modal",
         "active_bill_modal_tx",
+        "pending_delete_tx_id",
         "settings_budget_text",
         "pending_settings_budget_text",
         "settings_ai_test_feedback",
         "chat_messages",
+        "active_chat_session_id",
+        "chat_draft_mode",
+        "chat_msg_limit",
+        "chat_search_query",
+        "chat_pending_error",
+        "chat_confirm_clear_all",
         "last_capture_feedback",
+        "av_studio_open",
+        "finc_form_mode",
+        "finc_edit_id",
     ):
         st.session_state.pop(k, None)
     st.session_state["force_reload_db"] = True
     st.session_state["active_page"] = "overview"
+
+
+def _logout_confirm_dialog_body(user: dict, theme_mode: str, lang: str = "vi") -> None:
+    """Shared body for the Social-app-style Sign Out confirmation modal."""
+    p = get_palette(theme_mode)
+    disp_name = user.get("full_name") or user.get("email") or "User"
+    av_html = render_user_avatar_html(user, size=48, border_css=f"2px solid {p['primary_border']}")
+    desc_txt = t("logout_modal_desc", lang).format(name=disp_name)
+
+    st.markdown(
+        f"""
+        <div style="display:flex;align-items:center;gap:14px;padding:12px 14px;border-radius:12px;
+                    background:{p['surface_alt']};border:1px solid {p['border']};margin-bottom:12px;">
+            {av_html}
+            <div style="min-width:0;flex:1;">
+                <div style="font-size:0.95rem;font-weight:700;color:{p['ink']};">{html.escape(disp_name)}</div>
+                <div style="font-size:0.80rem;color:{p['muted']};overflow:hidden;text-overflow:ellipsis;">{html.escape(user.get('email', ''))}</div>
+            </div>
+        </div>
+        <div style="font-size:0.88rem;color:{p['ink_secondary']};margin-bottom:10px;line-height:1.5;">
+            {html.escape(desc_txt)}
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    keep_rec = st.checkbox(
+        t("logout_keep_recent_lbl", lang),
+        value=True,
+        key="logout_keep_recent_chk",
+    )
+
+    c1, c2 = st.columns(2, gap="small")
+    with c1:
+        if st.button(
+            t("logout_this_btn", lang),
+            icon=":material/logout:",
+            type="primary",
+            width="stretch",
+            key="confirm_logout_this_btn",
+        ):
+            _sign_out_user(all_devices=False, keep_recent=bool(keep_rec))
+            st.toast(t("auth_logged_out_toast", lang), icon=":material/check_circle:")
+            st.rerun()
+    with c2:
+        if st.button(
+            t("logout_all_btn", lang),
+            icon=":material/phonelink_erase:",
+            type="secondary",
+            width="stretch",
+            key="confirm_logout_all_btn",
+        ):
+            _sign_out_user(all_devices=True, keep_recent=bool(keep_rec))
+            st.toast(t("auth_logged_out_all_toast", lang), icon=":material/check_circle:")
+            st.rerun()
+
+    if st.button(
+        t("del_cancel_btn", lang),
+        icon=":material/close:",
+        type="tertiary",
+        width="stretch",
+        key="cancel_logout_modal_btn",
+    ):
+        st.session_state["show_logout_confirm_modal"] = False
+        st.rerun()
+
+
+@st.dialog(
+    "Xác nhận đăng xuất",
+    icon=":material/logout:",
+    on_dismiss=_dismiss_logout_confirm_modal,
+)
+def _render_logout_confirm_dialog_vi(user: dict, theme_mode: str, lang: str = "vi") -> None:
+    _logout_confirm_dialog_body(user, theme_mode, lang)
+
+
+@st.dialog(
+    "Confirm Sign Out",
+    icon=":material/logout:",
+    on_dismiss=_dismiss_logout_confirm_modal,
+)
+def _render_logout_confirm_dialog_en(user: dict, theme_mode: str, lang: str = "en") -> None:
+    _logout_confirm_dialog_body(user, theme_mode, lang)
+
+
+def render_logout_confirm_dialog(user: dict, theme_mode: str, lang: str = "vi") -> None:
+    """Social-app-style Sign Out confirmation modal preventing accidental sign-out."""
+    if str(lang or "vi").lower() == "en":
+        _render_logout_confirm_dialog_en(user, theme_mode, lang)
+    else:
+        _render_logout_confirm_dialog_vi(user, theme_mode, lang)
 
 
 def _open_bank_preview_batch(preview_res: dict) -> None:
@@ -290,9 +477,7 @@ def _open_bank_preview_batch(preview_res: dict) -> None:
     st.session_state["bank_sync_preview"] = preview_res
     for idx in range(len(preview_res.get("candidates") or [])):
         st.session_state[f"bs_chk_{batch_id}_{idx}"] = True
-    st.session_state["show_quick_capture_modal"] = False
-    st.session_state["show_profile_modal"] = False
-    st.session_state.pop("active_bill_modal_tx", None)
+    _close_all_dialogs()
     st.session_state["show_bank_preview_modal"] = True
 
 
@@ -555,10 +740,213 @@ def render_bank_sync_preview_modal(user: dict, theme_mode: str, lang: str) -> No
 _render_bank_sync_preview_modal = render_bank_sync_preview_modal
 
 
-@st.dialog("Hồ sơ cá nhân", on_dismiss=_dismiss_profile_modal)
+@st.dialog("Hồ sơ cá nhân", width="large", on_dismiss=_dismiss_profile_modal)
 def open_profile_dialog(user: dict, lang: str = "vi") -> None:
-    """Allow signed-in users to edit their personal financial profile."""
-    st.caption(f"Email: **{user['email']}**")
+    """Allow signed-in users to edit their Avatar (upload + square crop + presets) and personal financial profile."""
+    theme_mode = str(st.session_state.get("theme_mode", "light"))
+    p = get_palette(theme_mode)
+    uid = int(user["id"])
+
+    # Determine active avatar layer for badge & step-down remove button
+    has_removable_av = bool(
+        str(user.get("avatar_path") or "").strip()
+        or str(user.get("avatar_preset") or "").strip()
+        or str(user.get("avatar_url") or "").strip()
+    )
+    if str(user.get("avatar_path") or "").strip():
+        av_layer_lbl = t("av_src_uploaded", lang)
+    elif str(user.get("avatar_preset") or "").strip():
+        av_layer_lbl = t("av_src_preset", lang)
+    elif str(user.get("avatar_url") or "").strip():
+        av_layer_lbl = t("av_src_google", lang)
+    else:
+        av_layer_lbl = t("av_src_initials", lang)
+
+    disp_name = user.get("full_name") or user.get("email") or "User"
+    av_preview_html = render_user_avatar_html(
+        user,
+        size=78,
+        border_css=f"2.5px solid {p['primary']}",
+    )
+
+    with st.container(border=True):
+        av_c_left, av_c_right = st.columns([1.55, 1.15], vertical_alignment="center")
+        with av_c_left:
+            st.markdown(
+                f"""
+                <div style="display:flex;align-items:center;gap:14px;">
+                    {av_preview_html}
+                    <div style="min-width:0;flex:1;">
+                        <div style="font-size:1.0rem;font-weight:700;color:{p['ink']};">{html.escape(disp_name)}</div>
+                        <div style="font-size:0.81rem;color:{p['muted']};margin-top:2px;">{html.escape(user.get('email', ''))}</div>
+                        <div style="margin-top:6px;">
+                            <span class="ml-pill ml-pill-primary" style="font-size:0.72rem;padding:2px 9px;">
+                                {html.escape(t('av_section_title', lang))}: {html.escape(av_layer_lbl)}
+                            </span>
+                        </div>
+                    </div>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+        with av_c_right:
+            studio_open = bool(st.session_state.get("av_studio_open", False))
+            b_toggle_lbl = t("av_close_studio_btn", lang) if studio_open else t("av_change_btn", lang)
+            b_toggle_ic = ":material/expand_less:" if studio_open else ":material/photo_camera:"
+            if st.button(
+                b_toggle_lbl,
+                icon=b_toggle_ic,
+                type="primary" if not studio_open else "secondary",
+                width="stretch",
+                key="prof_toggle_av_studio_btn",
+            ):
+                st.session_state["av_studio_open"] = not studio_open
+                st.rerun()
+            if st.button(
+                t("av_remove_btn", lang),
+                icon=":material/no_photography:",
+                type="secondary",
+                disabled=not has_removable_av,
+                width="stretch",
+                key="prof_remove_av_btn",
+            ):
+                remove_user_avatar_step(uid)
+                refreshed = get_user_by_id(uid)
+                if refreshed:
+                    st.session_state["current_user"] = refreshed
+                st.toast(t("av_removed_toast", lang), icon=":material/check_circle:")
+                st.rerun()
+
+        if st.session_state.get("av_studio_open", False):
+            st.markdown(
+                f"<hr style='margin:10px 0;border:none;border-top:1px solid {p['border']};'/>",
+                unsafe_allow_html=True,
+            )
+            tab_up, tab_pre = st.tabs([t("av_tab_upload", lang), t("av_tab_presets", lang)])
+            with tab_up:
+                up_file = st.file_uploader(
+                    t("av_upload_lbl", lang),
+                    type=["png", "jpg", "jpeg", "webp"],
+                    key="prof_av_file_uploader",
+                )
+                if up_file is not None:
+                    raw_bytes = up_file.getvalue()
+                    sl_col, pv_col = st.columns([1.35, 1.0], gap="medium", vertical_alignment="center")
+                    with sl_col:
+                        zoom_v = st.slider(
+                            t("av_zoom_lbl", lang),
+                            min_value=1.0,
+                            max_value=3.0,
+                            value=1.0,
+                            step=0.05,
+                            key="prof_av_zoom",
+                        )
+                        pan_x = st.slider(
+                            t("av_pan_x_lbl", lang),
+                            min_value=-1.0,
+                            max_value=1.0,
+                            value=0.0,
+                            step=0.05,
+                            key="prof_av_ox",
+                        )
+                        pan_y = st.slider(
+                            t("av_pan_y_lbl", lang),
+                            min_value=-1.0,
+                            max_value=1.0,
+                            value=0.0,
+                            step=0.05,
+                            key="prof_av_oy",
+                        )
+                    preview_uri, v_err = build_crop_preview_data_uri(
+                        raw_bytes,
+                        zoom=float(zoom_v),
+                        offset_x=float(pan_x),
+                        offset_y=float(pan_y),
+                        lang=lang,
+                    )
+                    with pv_col:
+                        if v_err or not preview_uri:
+                            st.error(v_err or "Ảnh không hợp lệ.")
+                        else:
+                            st.markdown(
+                                f"""
+                                <div style="display:flex;flex-direction:column;align-items:center;justify-content:center;
+                                            padding:12px;border-radius:12px;background:{p['surface_alt']};border:1px solid {p['border']};gap:10px;">
+                                    <div style="display:flex;align-items:flex-end;gap:14px;">
+                                        <img src="{html.escape(preview_uri)}" alt="crop-preview-lg"
+                                             style="width:104px;height:104px;border-radius:50%;object-fit:cover;border:3px solid {p['primary']};box-shadow:0 6px 16px rgba(0,0,0,0.18);"/>
+                                        <img src="{html.escape(preview_uri)}" alt="crop-preview-sm"
+                                             style="width:40px;height:40px;border-radius:50%;object-fit:cover;border:2px solid {p['primary_border']};"/>
+                                    </div>
+                                    <div style="font-size:0.75rem;color:{p['muted']};font-weight:600;">256 × 256 WebP</div>
+                                </div>
+                                """,
+                                unsafe_allow_html=True,
+                            )
+                            if st.button(
+                                t("av_save_crop_btn", lang),
+                                icon=":material/check_circle:",
+                                type="primary",
+                                width="stretch",
+                                key="prof_av_save_crop_btn",
+                            ):
+                                _, save_err = save_uploaded_user_avatar(
+                                    uid,
+                                    raw_bytes,
+                                    zoom=float(zoom_v),
+                                    offset_x=float(pan_x),
+                                    offset_y=float(pan_y),
+                                    lang=lang,
+                                )
+                                if save_err:
+                                    st.error(save_err)
+                                else:
+                                    refreshed = get_user_by_id(uid)
+                                    if refreshed:
+                                        st.session_state["current_user"] = refreshed
+                                    st.session_state["av_studio_open"] = False
+                                    st.toast(t("av_saved_toast", lang), icon=":material/check_circle:")
+                                    st.rerun()
+
+            with tab_pre:
+                cur_preset_id = str(user.get("avatar_preset") or "") if not str(user.get("avatar_path") or "").strip() else ""
+                for row_start in (0, 4):
+                    p_cols = st.columns(4, gap="small")
+                    for idx_in_row, preset in enumerate(CAPYGO_AVATAR_PRESETS[row_start : row_start + 4]):
+                        with p_cols[idx_in_row]:
+                            p_uri = get_preset_avatar_data_uri(preset["id"])
+                            p_lbl = preset["label_vi"] if lang == "vi" else preset["label_en"]
+                            is_sel = preset["id"] == cur_preset_id
+                            ring = f"2.5px solid {p['primary']}" if is_sel else f"1.5px solid {p['border']}"
+                            st.markdown(
+                                f"""
+                                <div style="display:flex;flex-direction:column;align-items:center;padding:8px 4px 4px 4px;">
+                                    <img src="{html.escape(p_uri)}" alt="{html.escape(p_lbl)}"
+                                         style="width:58px;height:58px;border-radius:50%;object-fit:cover;border:{ring};"/>
+                                    <div style="font-size:0.75rem;font-weight:600;color:{p['ink']};margin:6px 0 4px 0;text-align:center;">
+                                        {html.escape(p_lbl)}
+                                    </div>
+                                </div>
+                                """,
+                                unsafe_allow_html=True,
+                            )
+                            if st.button(
+                                t("av_pick_preset_btn", lang),
+                                key=f"prof_av_preset_{preset['id']}",
+                                type="primary" if is_sel else "secondary",
+                                width="stretch",
+                            ):
+                                ok_p, err_p = select_preset_user_avatar(uid, preset["id"])
+                                if err_p or not ok_p:
+                                    st.error(err_p or "Không thể chọn mẫu.")
+                                else:
+                                    refreshed = get_user_by_id(uid)
+                                    if refreshed:
+                                        st.session_state["current_user"] = refreshed
+                                    st.session_state["av_studio_open"] = False
+                                    st.toast(t("av_saved_toast", lang), icon=":material/check_circle:")
+                                    st.rerun()
+
     occ_opts = OCCUPATION_OPTIONS.get(lang, OCCUPATION_OPTIONS["vi"])
     goal_opts = GOAL_OPTIONS.get(lang, GOAL_OPTIONS["vi"])
 
@@ -631,14 +1019,14 @@ def open_profile_dialog(user: dict, lang: str = "vi") -> None:
     if is_dev_mode():
         st.divider()
         if st.button(
-            "Đổi mã Webhook Token mới" if lang == "vi" else "Rotate Webhook Token",
+            "Đổi mã khóa đồng bộ mới" if lang == "vi" else "Rotate Sync Key",
             icon=":material/key:",
             width="stretch",
         ):
             updated = regenerate_webhook_token(user["id"])
             if updated:
                 st.session_state["current_user"] = updated
-                st.toast("Đã tạo mã mới!" if lang == "vi" else "Token rotated!")
+                st.toast("Đã tạo mã mới!" if lang == "vi" else "Key rotated!")
                 st.rerun()
 
 
@@ -657,7 +1045,8 @@ def render_sidebar_navigation(
     theme_mode: str,
     lang: str,
 ) -> None:
-    """Render Region 1: Full-Height Left Sidebar (Brand + 5-Item Nav + Month Selector + User Preferences + Profile/Logout)."""
+    """Render Region 1: Full-Height Left Sidebar (Brand + 5-Item Nav + Month Selector + Account Menu + Preferences)."""
+    p = get_palette(theme_mode)
     with st.sidebar:
         st.markdown(
             f"""
@@ -704,21 +1093,19 @@ def render_sidebar_navigation(
             on_change=_on_sidebar_month_change,
         )
 
-        st.markdown("<div style='height:22px;'></div>", unsafe_allow_html=True)
+        st.markdown("<div style='height:18px;'></div>", unsafe_allow_html=True)
 
         display_name = user.get("full_name") or user.get("email") or "Người dùng"
         role_lbl = user.get("occupation") or ("Cá nhân" if lang == "vi" else "Personal")
-        initials = _initials_for(display_name, user.get("email", "ML"))
-        grad = _avatar_gradient_for(user.get("email", "ML"))
-        avatar_html = (
-            f'<img src="{html.escape(user["avatar_url"])}" alt="avatar"/>'
-            if user.get("avatar_url")
-            else html.escape(initials)
+        sb_avatar_html = render_user_avatar_html(
+            user,
+            size=38,
+            border_css="1.5px solid rgba(255, 255, 255, 0.65)",
         )
         st.markdown(
             f"""
             <div class="ml-sb-user-card" title="{html.escape(user.get('email', ''))}">
-                <div class="ml-avatar-circle" style="background:{grad};">{avatar_html}</div>
+                {sb_avatar_html}
                 <div style="min-width:0;flex:1;">
                     <div class="ml-sb-user-name">{html.escape(display_name)}</div>
                     <div class="ml-sb-user-role">({html.escape(role_lbl[:28])})</div>
@@ -727,6 +1114,75 @@ def render_sidebar_navigation(
             """,
             unsafe_allow_html=True,
         )
+
+        # Social-style Account Menu Popover (Profile & Avatar / Settings & Devices / Switch Account / Logout / Logout All)
+        with st.popover(t("acc_menu_btn", lang), icon=":material/account_circle:", width="stretch"):
+            pop_av = render_user_avatar_html(user, size=40, border_css=f"1.5px solid {p['primary_border']}")
+            st.markdown(
+                f"""
+                <div style="display:flex;align-items:center;gap:10px;padding:4px 2px 10px 2px;
+                            border-bottom:1px solid {p['border']};margin-bottom:8px;">
+                    {pop_av}
+                    <div style="min-width:0;flex:1;">
+                        <div style="font-size:0.88rem;font-weight:700;color:{p['ink']};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
+                            {html.escape(display_name)}
+                        </div>
+                        <div style="font-size:0.75rem;color:{p['muted']};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
+                            {html.escape(user.get('email', ''))}
+                        </div>
+                    </div>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+            if st.button(
+                t("acc_menu_profile", lang),
+                icon=":material/photo_camera:",
+                key="sb_acc_menu_profile",
+                width="stretch",
+            ):
+                _close_all_dialogs()
+                st.session_state["av_studio_open"] = True
+                st.session_state["show_profile_modal"] = True
+                st.rerun()
+            if st.button(
+                t("acc_menu_settings", lang),
+                icon=":material/devices:",
+                key="sb_acc_menu_settings",
+                width="stretch",
+            ):
+                st.session_state["active_page"] = "settings"
+                st.rerun()
+            if st.button(
+                t("acc_menu_switch", lang),
+                icon=":material/switch_account:",
+                key="sb_acc_menu_switch",
+                width="stretch",
+            ):
+                _sign_out_user(all_devices=False, keep_recent=True)
+                st.rerun()
+            st.markdown(
+                f"<hr style='margin:6px 0;border:none;border-top:1px solid {p['border']};'/>",
+                unsafe_allow_html=True,
+            )
+            if st.button(
+                t("acc_menu_logout", lang),
+                icon=":material/logout:",
+                key="sb_acc_menu_logout",
+                width="stretch",
+            ):
+                _close_all_dialogs()
+                st.session_state["show_logout_confirm_modal"] = True
+                st.rerun()
+            if st.button(
+                t("acc_menu_logout_all", lang),
+                icon=":material/phonelink_erase:",
+                key="sb_acc_menu_logout_all",
+                width="stretch",
+            ):
+                _sign_out_user(all_devices=True, keep_recent=True)
+                st.toast(t("auth_logged_out_all_toast", lang), icon=":material/check_circle:")
+                st.rerun()
 
         # User Preferences Popover ("Ngôn ngữ" & "Giao diện") placed directly above Profile / Logout
         with st.popover(t("user_prefs_btn", lang), icon=":material/tune:", width="stretch"):
@@ -783,10 +1239,7 @@ def render_sidebar_navigation(
                 type="secondary",
                 width="stretch",
             ):
-                st.session_state["show_quick_capture_modal"] = False
-                st.session_state["show_bank_preview_modal"] = False
-                st.session_state.pop("active_bill_modal_tx", None)
-                st.session_state.pop("pending_delete_tx_id", None)
+                _close_all_dialogs()
                 st.session_state["show_profile_modal"] = True
                 st.rerun()
         with u_c2:
@@ -797,7 +1250,8 @@ def render_sidebar_navigation(
                 type="secondary",
                 width="stretch",
             ):
-                _sign_out_user()
+                _close_all_dialogs()
+                st.session_state["show_logout_confirm_modal"] = True
                 st.rerun()
 
 
@@ -1000,11 +1454,44 @@ def render_top_header(
 
 
 def render_google_signin_screen(theme_mode: str, lang: str) -> None:
-    """Render commercial Sign-In screen (zero leaked library names or developer jargon)."""
+    """Render Facebook/TikTok-style 2-column Sign-In & Device Account Switcher screen."""
     p = get_palette(theme_mode)
-    st.markdown("<div style='height:28px;'></div>", unsafe_allow_html=True)
+    st.markdown(
+        f"""
+        <style>
+        .cg-auth-divider {{
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            margin: 14px 0 12px 0;
+            color: {p['muted']};
+            font-size: 0.76rem;
+            font-weight: 600;
+        }}
+        .cg-auth-divider::before,
+        .cg-auth-divider::after {{
+            content: "";
+            flex: 1;
+            border-top: 1px solid {p['border']};
+        }}
+        .cg-auth-recent-card {{
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            padding: 10px 12px;
+            border-radius: 12px;
+            background: {p['surface']};
+            border: 1px solid {p['border']};
+            margin-bottom: 6px;
+        }}
+        </style>
+        <div style='height:20px;'></div>
+        """,
+        unsafe_allow_html=True,
+    )
 
-    _, col_hero, col_card, _ = st.columns([0.06, 1.08, 0.96, 0.06], gap="large", vertical_alignment="top")
+    recent_accounts = resolve_recent_device_accounts(read_recent_accounts_cookie())
+    _, col_hero, col_card, _ = st.columns([0.05, 1.08, 0.98, 0.05], gap="large", vertical_alignment="top")
 
     with col_hero:
         hero_badge = (
@@ -1018,9 +1505,9 @@ def render_google_signin_screen(theme_mode: str, lang: str) -> None:
             else "Hiểu trọn dòng tiền.<br/>Chủ động kế hoạch tài chính."
         )
         hero_p = (
-            "Sign in with your Google account to manage your personal budget, log daily spending in seconds, scan receipts, and track upcoming bills in one private workspace."
+            "Sign in to your private CapyGo workspace to track daily cashflow, scan receipts, manage budgets, and forecast upcoming bills."
             if lang == "en"
-            else "Đăng nhập bằng tài khoản Google của riêng bạn để sở hữu không gian quản lý tài chính độc lập: theo dõi thu chi, thiết lập ngân sách tháng, chụp hóa đơn và dự báo dòng tiền."
+            else "Đăng nhập vào không gian CapyGo cá nhân để theo dõi thu chi hàng ngày, chụp hóa đơn, quản lý ngân sách và dự báo dòng tiền 30 ngày."
         )
         f1_t = "Safe Read-Only Bank Alert Sync" if lang == "en" else "Đồng bộ biến động số dư an toàn (chỉ đọc)"
         f1_d = (
@@ -1040,12 +1527,185 @@ def render_google_signin_screen(theme_mode: str, lang: str) -> None:
             if lang == "en"
             else "Theo dõi hóa đơn định kỳ sắp tới, thử kịch bản mua sắm lớn và nhận cảnh báo sớm khi chi tiêu vượt hạn mức ngân sách."
         )
-        hero_html = (
-            f'<div style="padding:12px 6px;">'
-            f'<div style="display:inline-flex;align-items:center;gap:8px;padding:4px 12px;border-radius:999px;background:{p["primary_soft"]};border:1px solid {p["primary_border"]};color:{p["primary"]};font-size:0.78rem;font-weight:700;margin-bottom:14px;">'
+        st.markdown(
+            f'<div style="padding:8px 4px 12px 4px;">'
+            f'<div style="display:inline-flex;align-items:center;gap:8px;padding:4px 12px;border-radius:999px;background:{p["primary_soft"]};border:1px solid {p["primary_border"]};color:{p["primary"]};font-size:0.78rem;font-weight:700;margin-bottom:12px;">'
             f'<span class="ml-live-dot"></span>{hero_badge}</div>'
-            f'<h1 style="font-size:2.15rem;font-weight:700;line-height:1.2;letter-spacing:-0.03em;margin:0 0 12px 0;color:{p["ink"]};">{hero_h1}</h1>'
-            f'<p style="font-size:0.96rem;color:{p["muted"]};line-height:1.6;margin-bottom:20px;">{hero_p}</p>'
+            f'<h1 style="font-size:2.05rem;font-weight:700;line-height:1.2;letter-spacing:-0.03em;margin:0 0 10px 0;color:{p["ink"]};">{hero_h1}</h1>'
+            f'<p style="font-size:0.94rem;color:{p["muted"]};line-height:1.58;margin-bottom:16px;">{hero_p}</p>'
+            f'</div>',
+            unsafe_allow_html=True,
+        )
+
+        # Device-scoped Recent Accounts (Facebook-style quick switcher — ONLY accounts signed in on THIS browser)
+        if recent_accounts:
+            with st.container(border=True):
+                st.markdown(
+                    f"<div style='font-size:0.86rem;font-weight:700;color:{p['ink']};margin-bottom:8px;'>"
+                    f"{html.escape(t('auth_recent_title', lang))}</div>",
+                    unsafe_allow_html=True,
+                )
+                reauth_uid = st.session_state.get("auth_reauth_uid")
+                forget_uid = st.session_state.get("auth_confirm_forget_uid")
+
+                for acc in recent_accounts:
+                    aid = int(acc["id"])
+                    av_card = render_user_avatar_html(
+                        acc,
+                        size=40,
+                        border_css=f"1.5px solid {p['primary_border']}",
+                    )
+                    pill_cls = "ml-pill-success" if acc["has_valid_session"] else "ml-pill-neutral"
+                    pill_txt = t("auth_recent_ready", lang) if acc["has_valid_session"] else t("auth_recent_reauth", lang)
+
+                    rc_info, rc_act, rc_rm = st.columns([2.25, 1.15, 0.36], gap="small", vertical_alignment="center")
+                    with rc_info:
+                        st.markdown(
+                            f"""
+                            <div style="display:flex;align-items:center;gap:10px;padding:3px 0;">
+                                {av_card}
+                                <div style="min-width:0;flex:1;">
+                                    <div style="font-size:0.88rem;font-weight:700;color:{p['ink']};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
+                                        {html.escape(acc['full_name'])}
+                                    </div>
+                                    <div style="font-size:0.75rem;color:{p['muted']};display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                                        <span>{html.escape(acc['masked_email'])}</span>
+                                        <span class="ml-pill {pill_cls}" style="font-size:0.66rem;padding:1px 7px;">{html.escape(pill_txt)}</span>
+                                    </div>
+                                </div>
+                            </div>
+                            """,
+                            unsafe_allow_html=True,
+                        )
+                    with rc_act:
+                        btn_lbl = t("login_btn", lang) if acc["has_valid_session"] else t("auth_recent_reauth", lang)
+                        if st.button(
+                            btn_lbl,
+                            key=f"recent_pick_{aid}",
+                            type="primary" if acc["has_valid_session"] else "secondary",
+                            width="stretch",
+                        ):
+                            if acc["has_valid_session"] and acc.get("device_token"):
+                                tok_u, st_code = validate_session_token(str(acc["device_token"]))
+                                if st_code == "ok" and tok_u is not None and int(tok_u["id"]) == aid:
+                                    _reset_session_for_user(
+                                        tok_u,
+                                        lang,
+                                        remember_me=True,
+                                        existing_token=str(acc["device_token"]),
+                                    )
+                                    st.toast(
+                                        f"Chào mừng trở lại, {tok_u['full_name']}!"
+                                        if lang == "vi"
+                                        else f"Welcome back, {tok_u['full_name']}!"
+                                    )
+                                    st.rerun()
+                                else:
+                                    clear_recent_account_token(aid)
+                                    st.session_state["auth_reauth_uid"] = aid
+                                    st.rerun()
+                            else:
+                                st.session_state["auth_reauth_uid"] = aid
+                                st.session_state.pop("auth_confirm_forget_uid", None)
+                                st.rerun()
+                    with rc_rm:
+                        if st.button(
+                            "",
+                            icon=":material/close:",
+                            help=t("auth_recent_remove_help", lang),
+                            key=f"recent_rm_{aid}",
+                        ):
+                            st.session_state["auth_confirm_forget_uid"] = aid
+                            st.session_state.pop("auth_reauth_uid", None)
+                            st.rerun()
+
+                    if forget_uid == aid:
+                        st.caption(t("auth_recent_remove_q", lang).format(name=acc["full_name"]))
+                        fc1, fc2 = st.columns(2, gap="small")
+                        with fc1:
+                            if st.button(
+                                t("auth_recent_remove_ok", lang),
+                                key=f"recent_rm_yes_{aid}",
+                                type="primary",
+                                width="stretch",
+                            ):
+                                rem_tok = remove_recent_account_entry(aid)
+                                if rem_tok:
+                                    delete_user_session(rem_tok)
+                                st.session_state.pop("auth_confirm_forget_uid", None)
+                                st.toast(t("auth_recent_removed_toast", lang))
+                                st.rerun()
+                        with fc2:
+                            if st.button(
+                                t("del_cancel_btn", lang),
+                                key=f"recent_rm_no_{aid}",
+                                width="stretch",
+                            ):
+                                st.session_state.pop("auth_confirm_forget_uid", None)
+                                st.rerun()
+
+                    if reauth_uid == aid:
+                        with st.form(f"recent_reauth_form_{aid}"):
+                            rem_reauth = st.checkbox(
+                                t("auth_remember_me", lang),
+                                value=True,
+                                key=f"recent_reauth_rem_{aid}",
+                            )
+                            if acc["auth_provider"] == "password":
+                                pw_verify = st.text_input(
+                                    t("auth_reauth_pw_lbl", lang).format(email=acc["masked_email"]),
+                                    type="password",
+                                    placeholder="••••••••",
+                                )
+                                em_verify = ""
+                            else:
+                                pw_verify = ""
+                                em_verify = st.text_input(
+                                    t("auth_reauth_email_lbl", lang).format(masked=acc["masked_email"]),
+                                    placeholder=t("google_email_ph", lang),
+                                )
+                            ra_c1, ra_c2 = st.columns(2, gap="small")
+                            with ra_c1:
+                                sub_ra = st.form_submit_button(
+                                    t("auth_reauth_btn", lang),
+                                    type="primary",
+                                    width="stretch",
+                                )
+                            with ra_c2:
+                                cancel_ra = st.form_submit_button(
+                                    t("auth_reauth_cancel", lang),
+                                    width="stretch",
+                                )
+                        if cancel_ra:
+                            st.session_state.pop("auth_reauth_uid", None)
+                            st.rerun()
+                        if sub_ra:
+                            if acc["auth_provider"] == "password":
+                                u_ok, u_err = authenticate_user(acc["email"], pw_verify)
+                            else:
+                                typed_em = str(em_verify or "").strip().lower()
+                                if typed_em != str(acc["email"]).strip().lower():
+                                    u_ok, u_err = None, (
+                                        "Địa chỉ email chưa khớp với tài khoản đã chọn."
+                                        if lang == "vi"
+                                        else "Entered email does not match the selected account."
+                                    )
+                                else:
+                                    u_ok, u_err = sign_in_with_google_profile(typed_em)
+                            if u_err or u_ok is None:
+                                st.error(u_err)
+                            else:
+                                _reset_session_for_user(u_ok, lang, remember_me=bool(rem_reauth))
+                                st.toast(
+                                    f"Chào mừng trở lại, {u_ok['full_name']}!"
+                                    if lang == "vi"
+                                    else f"Welcome back, {u_ok['full_name']}!"
+                                )
+                                st.rerun()
+
+            st.markdown("<div style='height:10px;'></div>", unsafe_allow_html=True)
+
+        features_html = (
             f'<div class="ml-feature-row"><div class="ml-kpi-icon" style="background:{p["success_soft"]};">{icon_svg("shield_check", color=p["success"], size=17)}</div>'
             f'<div><div style="font-weight:700;font-size:0.9rem;color:{p["ink"]};">{f1_t}</div>'
             f'<div style="font-size:0.81rem;color:{p["muted"]};margin-top:2px;">{f1_d}</div></div></div>'
@@ -1055,9 +1715,8 @@ def render_google_signin_screen(theme_mode: str, lang: str) -> None:
             f'<div class="ml-feature-row"><div class="ml-kpi-icon" style="background:{p["warning_soft"]};">{icon_svg("trending_up", color=p["warning"], size=17)}</div>'
             f'<div><div style="font-weight:700;font-size:0.9rem;color:{p["ink"]};">{f3_t}</div>'
             f'<div style="font-size:0.81rem;color:{p["muted"]};margin-top:2px;">{f3_d}</div></div></div>'
-            f'</div>'
         )
-        st.markdown(hero_html, unsafe_allow_html=True)
+        st.markdown(features_html, unsafe_allow_html=True)
 
     with col_card:
         with st.container(border=True):
@@ -1075,90 +1734,139 @@ def render_google_signin_screen(theme_mode: str, lang: str) -> None:
                 unsafe_allow_html=True,
             )
 
-            if is_google_oauth_configured():
-                if "oauth_state" not in st.session_state:
-                    st.session_state["oauth_state"] = secrets.token_urlsafe(16)
-                auth_url = get_google_oauth_url(st.session_state["oauth_state"])
-                st.markdown(
-                    f"""
-                    <a class="ml-google-oauth-link" href="{html.escape(auth_url)}" target="_self">
-                        {google_logo_svg(20)}
-                        <span>{html.escape(t('google_oauth_btn', lang))}</span>
-                    </a>
-                    <div style="text-align:center;font-size:0.76rem;color:{p['muted']};margin:12px 0 8px 0;">
-                        {'hoặc đăng nhập nhanh bằng địa chỉ Gmail' if lang == 'vi' else 'or quick Gmail sign-in'}
-                    </div>
-                    """,
-                    unsafe_allow_html=True,
-                )
+            notice_msg = st.session_state.pop("auth_notice_msg", None)
+            if notice_msg:
+                st.warning(str(notice_msg), icon=":material/info:")
 
-            with st.form("ml_google_quick_signin"):
-                g_email = st.text_input(
-                    t("google_email_label", lang),
-                    placeholder=t("google_email_ph", lang),
-                )
-                g_sub = st.form_submit_button(
-                    t("google_signin_btn", lang),
-                    icon=":material/account_circle:",
-                    type="primary",
-                    width="stretch",
-                )
-            if g_sub:
-                user, err = sign_in_with_google_profile(g_email)
-                if err or user is None:
-                    st.error(err)
-                else:
-                    _reset_session_for_user(user, lang)
-                    if user["onboarding_completed"]:
-                        st.toast(f"Chào mừng trở lại, {user['full_name']}!" if lang == "vi" else f"Welcome back, {user['full_name']}!")
-                    else:
-                        st.toast("Đăng nhập thành công! Hãy hoàn tất hồ sơ cá nhân." if lang == "vi" else "Signed in! Please complete your profile.")
-                    st.rerun()
+            remember_me = st.checkbox(
+                t("auth_remember_me", lang),
+                value=True,
+                key="auth_remember_me_chk",
+            )
 
-            saved_accounts = list_google_accounts()
-            if saved_accounts:
-                st.markdown(
-                    f"<div style='font-size:0.8rem;font-weight:600;color:{p['muted']};margin:12px 0 6px 0;'>{html.escape(t('google_saved_title', lang))}</div>",
-                    unsafe_allow_html=True,
-                )
-                for acc in saved_accounts[:4]:
-                    lbl_name = acc["full_name"] or ("(Chưa thiết lập tên)" if lang == "vi" else "(Pending profile)")
-                    if st.button(
-                        f"{lbl_name}  ·  {acc['email']}",
-                        icon=":material/person:",
-                        key=f"pick_google_{acc['id']}",
+            t_in, t_up = st.tabs([t("login_tab", lang), t("register_tab", lang)])
+
+            with t_in:
+                if is_google_oauth_configured():
+                    if "oauth_state" not in st.session_state:
+                        st.session_state["oauth_state"] = secrets.token_urlsafe(16)
+                    auth_url = get_google_oauth_url(st.session_state["oauth_state"])
+                    st.markdown(
+                        f"""
+                        <a class="ml-google-oauth-link" href="{html.escape(auth_url)}" target="_self">
+                            {google_logo_svg(20)}
+                            <span>{html.escape(t('google_oauth_btn', lang))}</span>
+                        </a>
+                        <div class="cg-auth-divider">{html.escape(t('auth_or_email_divider', lang))}</div>
+                        """,
+                        unsafe_allow_html=True,
+                    )
+
+                with st.form("ml_email_login_form"):
+                    em_in = st.text_input(
+                        t("email_label", lang),
+                        placeholder="ban@gmail.com",
+                    )
+                    pw_in = st.text_input(
+                        t("password_label", lang),
+                        type="password",
+                        placeholder="••••••••",
+                    )
+                    sub_in = st.form_submit_button(
+                        t("login_btn", lang),
+                        icon=":material/login:",
+                        type="primary",
                         width="stretch",
-                    ):
-                        _reset_session_for_user(acc, lang)
+                    )
+                if sub_in:
+                    u, err = authenticate_user(em_in, pw_in)
+                    if err or u is None:
+                        st.error(err)
+                    else:
+                        _reset_session_for_user(u, lang, remember_me=bool(remember_me))
+                        if u["onboarding_completed"]:
+                            st.toast(
+                                f"Chào mừng trở lại, {u['full_name']}!"
+                                if lang == "vi"
+                                else f"Welcome back, {u['full_name']}!"
+                            )
                         st.rerun()
 
-            st.markdown("<div style='height:8px;'></div>", unsafe_allow_html=True)
+                st.markdown(
+                    f'<div class="cg-auth-divider">{html.escape(t("auth_or_google_local", lang))}</div>',
+                    unsafe_allow_html=True,
+                )
+                with st.form("ml_google_quick_signin"):
+                    g_email = st.text_input(
+                        t("google_email_label", lang),
+                        placeholder=t("google_email_ph", lang),
+                    )
+                    g_sub = st.form_submit_button(
+                        t("google_signin_btn", lang),
+                        icon=":material/account_circle:",
+                        type="secondary",
+                        width="stretch",
+                    )
+                if g_sub:
+                    user, err = sign_in_with_google_profile(g_email)
+                    if err or user is None:
+                        st.error(err)
+                    else:
+                        _reset_session_for_user(user, lang, remember_me=bool(remember_me))
+                        if user["onboarding_completed"]:
+                            st.toast(
+                                f"Chào mừng trở lại, {user['full_name']}!"
+                                if lang == "vi"
+                                else f"Welcome back, {user['full_name']}!"
+                            )
+                        else:
+                            st.toast(
+                                "Đăng nhập thành công! Hãy hoàn tất hồ sơ cá nhân."
+                                if lang == "vi"
+                                else "Signed in! Please complete your profile."
+                            )
+                        st.rerun()
 
-            with st.expander(t("email_pw_expander", lang), icon=":material/mail:"):
-                t_in, t_up = st.tabs([t("login_tab", lang), t("register_tab", lang)])
-                with t_in:
-                    with st.form("ml_email_login_form"):
-                        em_in = st.text_input(t("email_label", lang), placeholder="ban@gmail.com")
-                        pw_in = st.text_input(t("password_label", lang), type="password", placeholder="••••••••")
-                        sub_in = st.form_submit_button(t("login_btn", lang), type="primary", width="stretch")
-                    if sub_in:
-                        u, err = authenticate_user(em_in, pw_in)
+            with t_up:
+                with st.form("ml_email_reg_form"):
+                    fn_up = st.text_input(
+                        t("fullname_label", lang),
+                        placeholder=t("onboard_name_ph", lang),
+                    )
+                    em_up = st.text_input(
+                        t("email_label", lang),
+                        placeholder="ban@gmail.com",
+                    )
+                    pw_up = st.text_input(
+                        t("password_label", lang),
+                        type="password",
+                        placeholder="Tối thiểu 6 ký tự" if lang == "vi" else "Min 6 characters",
+                    )
+                    pw_up2 = st.text_input(
+                        t("auth_pw_confirm_lbl", lang),
+                        type="password",
+                        placeholder="••••••••",
+                    )
+                    sub_up = st.form_submit_button(
+                        t("register_btn", lang),
+                        icon=":material/person_add:",
+                        type="primary",
+                        width="stretch",
+                    )
+                if sub_up:
+                    if str(pw_up or "") != str(pw_up2 or ""):
+                        st.error(t("auth_pw_mismatch", lang))
+                    else:
+                        u, err = register_user(fn_up, em_up, pw_up, seed_sample_data=False)
                         if err or u is None:
                             st.error(err)
                         else:
-                            _reset_session_for_user(u, lang)
-                            st.rerun()
-                with t_up:
-                    with st.form("ml_email_reg_form"):
-                        em_up = st.text_input(t("email_label", lang), placeholder="ban@gmail.com")
-                        pw_up = st.text_input(t("password_label", lang), type="password", placeholder="Tối thiểu 6 ký tự" if lang == "vi" else "Min 6 chars")
-                        sub_up = st.form_submit_button(t("register_btn", lang), type="primary", width="stretch")
-                    if sub_up:
-                        u, err = register_user("", em_up, pw_up, seed_sample_data=False)
-                        if err or u is None:
-                            st.error(err)
-                        else:
-                            _reset_session_for_user(u, lang)
+                            _reset_session_for_user(u, lang, remember_me=bool(remember_me))
+                            st.toast(
+                                "Tạo tài khoản thành công! Hãy thiết lập hồ sơ cá nhân."
+                                if lang == "vi"
+                                else "Account created! Complete your profile setup."
+                            )
                             st.rerun()
 
             if is_dev_mode() and not is_google_oauth_configured():
@@ -1274,12 +1982,14 @@ def render_onboarding_screen(user: dict, theme_mode: str, lang: str) -> None:
 # ---------------------------------------------------------------------------
 def _render_quick_text_tab(user: dict, api_key: str, theme_mode: str, lang: str) -> None:
     _ = theme_mode
-    with st.form("quick_text_capture_form", clear_on_submit=True):
+    qc_ver = int(st.session_state.get("qc_quick_input_ver", 0))
+    with st.form("quick_text_capture_form", clear_on_submit=False):
         raw_quick = st.text_area(
             "quick_input",
             placeholder=t("quick_placeholder", lang),
             height=105,
             label_visibility="collapsed",
+            key=f"quick_text_input_{user['id']}_{qc_ver}",
         )
         st.caption(t("quick_hint", lang))
         sub_quick = st.form_submit_button(
@@ -1289,7 +1999,15 @@ def _render_quick_text_tab(user: dict, api_key: str, theme_mode: str, lang: str)
             width="stretch",
         )
 
-    if sub_quick and raw_quick.strip():
+    if sub_quick:
+        if not raw_quick.strip():
+            st.warning(
+                "Vui lòng nhập nội dung giao dịch (ví dụ: `nay đi ăn phở hết 50k`)."
+                if lang == "vi"
+                else "Please enter a transaction first (e.g. `lunch pho 50k`)."
+            )
+            return
+
         with st.spinner("Đang phân tích ngữ cảnh giao dịch..." if lang == "vi" else "Parsing transactions..."):
             parsed_list = parse_quick_text(raw_quick, api_key=api_key)
         if not parsed_list:
@@ -1312,12 +2030,17 @@ def _render_quick_text_tab(user: dict, api_key: str, theme_mode: str, lang: str)
                     source_type="quick_text",
                     ai_note=item["ai_note"],
                 )
+            latest_ym = str(parsed_list[-1]["date"])[:7]
+            if latest_ym and st.session_state.get("selected_month") not in ("ALL", "LAST3"):
+                st.session_state["selected_month"] = latest_ym
+            st.session_state["ov_tx_page"] = 1
+            st.session_state["qc_quick_input_ver"] = qc_ver + 1
             st.session_state.pop("transactions_df", None)
             st.session_state.pop("db_sync_sig", None)
             st.session_state["force_reload_db"] = True
             st.session_state["show_quick_capture_modal"] = False
             summary_msg = (
-                f"Đã lưu {len(parsed_list)} giao dịch: "
+                (f"Đã lưu {len(parsed_list)} giao dịch: " if lang == "vi" else f"Saved {len(parsed_list)} transaction(s): ")
                 + " · ".join(
                     f"{it['description']} ({format_vnd(it['amount'] if it['type'] == 'income' else -it['amount'], show_sign=True)} → {cat_label(it['category'], lang)})"
                     for it in parsed_list

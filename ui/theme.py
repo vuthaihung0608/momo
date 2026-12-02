@@ -388,6 +388,14 @@ def inject_global_css(theme_mode: str = "light", show_sidebar: bool = True) -> N
             --ml-surface-alt: {p['surface_alt']};
             --ml-border: {p['border']};
             --ml-border-strong: {p['border_strong']};
+            --ml-input-bg: {input_bg};
+            --ml-placeholder: {placeholder_color};
+            --ml-btn-bg: {btn_bg};
+            --ml-btn-hover: {btn_hover_bg};
+            --ml-selection-bg: {'rgba(244, 114, 182, 0.36)' if is_dark else 'rgba(194, 24, 91, 0.20)'};
+            --ml-selection-ink: {'#FFFFFF' if is_dark else '#18181B'};
+            --ml-sb-select-bg: {'#1B142C' if is_dark else 'rgba(56, 6, 30, 0.36)'};
+            --ml-sb-select-border: {'rgba(244, 114, 182, 0.42)' if is_dark else 'rgba(255, 255, 255, 0.42)'};
         }}
 
         /* ==============================================================
@@ -589,19 +597,8 @@ def inject_global_css(theme_mode: str = "light", show_sidebar: bool = True) -> N
             color: #FFFFFF !important;
             fill: #FFFFFF !important;
         }}
-        /* Sidebar Selectbox (Month Filter) */
-        section[data-testid="stSidebar"] div[data-baseweb="select"] > div {{
-            background-color: rgba(15, 10, 25, 0.26) !important;
-            border-color: rgba(255, 255, 255, 0.26) !important;
-            color: #FFFFFF !important;
-        }}
-        section[data-testid="stSidebar"] div[data-baseweb="select"] span,
-        section[data-testid="stSidebar"] div[data-baseweb="select"] svg {{
-            color: #FFFFFF !important;
-            fill: #FFFFFF !important;
-        }}
         section[data-testid="stSidebar"] div[data-testid="stWidgetLabel"] p {{
-            color: rgba(255, 255, 255, 0.82) !important;
+            color: rgba(255, 255, 255, 0.88) !important;
             font-size: 0.75rem !important;
         }}
 
@@ -739,8 +736,15 @@ def inject_global_css(theme_mode: str = "light", show_sidebar: bool = True) -> N
         }}
 
         /* ==============================================================
-           DUAL-THEME WIDGETS & HIGH-CONTRAST PLACEHOLDERS
+           UNIFIED STREAMLIT 1.67 REACT ARIA WIDGET & OVERLAY TOKEN LAYER
            ============================================================== */
+        ::selection,
+        ::-moz-selection {{
+            background-color: var(--ml-selection-bg) !important;
+            color: var(--ml-selection-ink) !important;
+            -webkit-text-fill-color: var(--ml-selection-ink) !important;
+        }}
+
         div[data-testid="stMarkdownContainer"] p,
         div[data-testid="stMarkdownContainer"] li,
         div[data-testid="stMarkdownContainer"] h1,
@@ -749,92 +753,263 @@ def inject_global_css(theme_mode: str = "light", show_sidebar: bool = True) -> N
         div[data-testid="stMarkdownContainer"] h4,
         div[data-testid="stWidgetLabel"] p,
         div[data-testid="stCheckbox"] label p,
+        div[data-testid="stCheckbox"] label span,
+        div[data-testid="stRadio"] [data-testid="stRadioOption"] p,
+        div[data-testid="stSlider"] p,
+        div[data-testid="stMetricLabel"] p,
+        div[data-testid="stMetricValue"],
         label {{
             color: var(--ml-ink);
         }}
-        div[data-testid="stCaptionContainer"] p {{
+        div[data-testid="stCaptionContainer"] p,
+        div[data-testid="stRadioCaption"] p {{
             color: var(--ml-muted) !important;
         }}
+        div[data-testid="stSliderThumbValue"] {{
+            color: var(--ml-primary) !important;
+            font-weight: 700 !important;
+        }}
 
-        div[data-baseweb="input"],
-        div[data-baseweb="base-input"],
-        div[data-baseweb="textarea"],
-        div[data-baseweb="select"],
-        div[data-baseweb="input"] > div,
-        div[data-baseweb="base-input"] > div,
-        div[data-baseweb="textarea"] > div,
-        div[data-baseweb="select"] > div {{
-            background-color: {input_bg} !important;
+        /* Hide overlapping "Press Enter to apply / submit form" overlay & zero-height JS bridge iframes */
+        div[data-testid="InputInstructions"],
+        #stChatInputInstructions,
+        div[data-testid="stTextInput"] > div:has(> div[data-testid="InputInstructions"]),
+        div[data-testid="stNumberInput"] > div:has(> div[data-testid="InputInstructions"]) {{
+            display: none !important;
+        }}
+        div[data-testid="stElementContainer"]:has(iframe[height="0"]),
+        div[data-testid="stElementContainer"]:has([data-testid="stCustomComponentV1"] iframe[height="0"]) {{
+            display: none !important;
+            margin: 0 !important;
+            padding: 0 !important;
+            height: 0 !important;
+            min-height: 0 !important;
+            overflow: hidden !important;
+        }}
+
+        /* 1. TextInput, TextArea, NumberInput, Selectbox, MultiSelect, TimeInput, DateTimeInput Root Containers */
+        div[data-testid="stTextInputRootElement"],
+        div[data-testid="stTextAreaRootElement"],
+        div[data-testid="stTextArea"] div:has(> textarea),
+        div[data-testid="stNumberInputContainer"],
+        div[data-testid="stSelectbox"] div[data-rac] > div,
+        div[data-testid="stSelectbox"] div:has(> button[aria-label="Open"]),
+        div[data-testid="stMultiSelect"] div[data-rac] > div,
+        div[data-testid="stMultiSelect"] div:has(> [data-testid="stMultiSelectTagsContainer"]),
+        div[data-testid="stTimeInput"] div:has(> [data-testid="stTimeInputTimeDisplay"]),
+        div[data-testid="stDateTimeInputField"] {{
+            background-color: var(--ml-input-bg) !important;
             color: var(--ml-ink) !important;
-            border-color: var(--ml-border-strong) !important;
-            border-radius: 9px !important;
+            border: 1px solid var(--ml-border-strong) !important;
+            border-radius: 10px !important;
             box-shadow: none !important;
-            transition: border-color 160ms ease, box-shadow 160ms ease;
+            transition: border-color 160ms ease, box-shadow 160ms ease, background-color 160ms ease !important;
         }}
-        div[data-baseweb="input"]:focus-within,
-        div[data-baseweb="textarea"]:focus-within,
-        div[data-baseweb="select"]:focus-within > div {{
+        div[data-testid="stNumberInputContainer"] > div,
+        div[data-testid="stMultiSelectTagsContainer"] {{
+            background-color: transparent !important;
+            border-color: transparent !important;
+        }}
+
+        /* Focus-within glow across all React Aria input surfaces */
+        div[data-testid="stTextInputRootElement"]:focus-within,
+        div[data-testid="stTextAreaRootElement"]:focus-within,
+        div[data-testid="stNumberInputContainer"]:focus-within,
+        div[data-testid="stSelectbox"] div[data-rac] > div:focus-within,
+        div[data-testid="stSelectbox"] div:has(> button[aria-label="Open"]):focus-within,
+        div[data-testid="stMultiSelect"] div[data-rac] > div:focus-within,
+        div[data-testid="stMultiSelect"] div:has(> [data-testid="stMultiSelectTagsContainer"]):focus-within,
+        div[data-testid="stTimeInput"] div:has(> [data-testid="stTimeInputTimeDisplay"]):focus-within,
+        div[data-testid="stDateTimeInputField"]:focus-within {{
             border-color: var(--ml-primary) !important;
-            box-shadow: 0 0 0 2px rgba(219, 39, 119, 0.20) !important;
+            box-shadow: 0 0 0 2.5px rgba(219, 39, 119, 0.22) !important;
         }}
-        input, textarea, select {{
-            background-color: {input_bg} !important;
+
+        /* Validation error highlight */
+        div[data-testid="stTextInputRootElement"]:has([data-testid="stTextInputErrorIcon"]),
+        div[data-testid="stSelectbox"] div[data-rac] > div:has([data-testid="stSelectboxErrorIcon"]),
+        div[data-testid="stTextAreaRootElement"]:has([data-testid="stTextAreaErrorIcon"]) {{
+            border-color: var(--ml-danger) !important;
+        }}
+
+        /* Inner HTML `<input>`, `<textarea>`, `<select>` fields + Autofill + Placeholders */
+        input[data-testid="stTextInputField"],
+        input[data-testid="stNumberInputField"],
+        div[data-testid="stTextArea"] textarea,
+        div[data-testid="stSelectbox"] input,
+        div[data-testid="stMultiSelect"] input,
+        div[data-testid="stTimeInputTimeDisplay"],
+        input,
+        textarea,
+        select {{
+            background-color: transparent !important;
             color: var(--ml-ink) !important;
             caret-color: var(--ml-primary) !important;
             -webkit-text-fill-color: var(--ml-ink) !important;
+        }}
+        input:-webkit-autofill,
+        input:-webkit-autofill:hover,
+        input:-webkit-autofill:focus,
+        textarea:-webkit-autofill {{
+            -webkit-box-shadow: 0 0 0 1000px var(--ml-input-bg) inset !important;
+            -webkit-text-fill-color: var(--ml-ink) !important;
+            caret-color: var(--ml-primary) !important;
+            transition: background-color 9999s ease-in-out 0s;
         }}
         input::placeholder,
         textarea::placeholder,
         input::-webkit-input-placeholder,
         textarea::-webkit-input-placeholder,
-        div[data-baseweb="input"] input::placeholder,
-        div[data-baseweb="textarea"] textarea::placeholder,
-        div[data-testid="stTextInput"] input::placeholder,
+        input[data-testid="stTextInputField"]::placeholder,
         div[data-testid="stTextArea"] textarea::placeholder,
+        div[data-testid="stSelectbox"] input::placeholder,
+        div[data-testid="stMultiSelect"] input::placeholder,
         div[data-testid="stChatInput"] textarea::placeholder {{
-            color: {placeholder_color} !important;
+            color: var(--ml-placeholder) !important;
             opacity: 1 !important;
-            -webkit-text-fill-color: {placeholder_color} !important;
+            -webkit-text-fill-color: var(--ml-placeholder) !important;
         }}
-        main div[data-baseweb="select"] div,
-        main div[data-baseweb="select"] > div * {{
-            background-color: {input_bg} !important;
+        input:disabled,
+        textarea:disabled,
+        select:disabled,
+        [data-disabled="true"] {{
+            opacity: 0.58 !important;
+            cursor: not-allowed !important;
         }}
-        main div[data-baseweb="select"] span,
-        main div[data-baseweb="select"] div[value],
-        main div[data-baseweb="select"] svg {{
-            color: var(--ml-ink) !important;
+
+        /* Icons, Password Visibility Eye, Clear & Dropdown Trigger Buttons inside Inputs */
+        div[data-testid="stTextInputIcon"],
+        div[data-testid="stSelectboxIcon"],
+        div[data-testid="stNumberInputIcon"],
+        div[data-testid="stTextInputRootElement"] button,
+        button[data-testid="stTextInputClearButton"],
+        button[data-testid="stNumberInputClearButton"],
+        button[data-testid="stTimeInputClearButton"],
+        div[data-testid="stSelectbox"] button[aria-label="Open"],
+        div[data-testid="stSelectbox"] button[aria-label="Clear value"],
+        div[data-testid="stMultiSelect"] button[aria-label="Open"],
+        div[data-testid="stMultiSelect"] button[aria-label="Clear all"] {{
+            background: transparent !important;
+            background-color: transparent !important;
+            border: none !important;
+            box-shadow: none !important;
+            color: var(--ml-muted) !important;
+        }}
+        div[data-testid="stTextInputRootElement"] button svg,
+        button[data-testid="stTextInputClearButton"] svg,
+        div[data-testid="stSelectbox"] button[aria-label="Open"] svg,
+        div[data-testid="stSelectbox"] button[aria-label="Clear value"] svg,
+        div[data-testid="stMultiSelect"] button[aria-label="Open"] svg,
+        div[data-testid="stMultiSelect"] button[aria-label="Clear all"] svg {{
+            color: var(--ml-muted) !important;
             fill: var(--ml-muted) !important;
         }}
-        /* High-specificity Sidebar Selectbox & Label overrides (frosted plum glass in both Light & Dark!) */
-        html body section[data-testid="stSidebar"] div[data-baseweb="select"],
-        html body section[data-testid="stSidebar"] div[data-baseweb="select"] > div,
-        html body section[data-testid="stSidebar"] div[data-baseweb="select"] div {{
-            background-color: rgba(15, 10, 25, 0.32) !important;
-            border-color: rgba(255, 255, 255, 0.28) !important;
-            color: #FFFFFF !important;
+        div[data-testid="stTextInputRootElement"] button:hover svg,
+        div[data-testid="stSelectbox"] button[aria-label="Open"]:hover svg,
+        div[data-testid="stMultiSelect"] button[aria-label="Open"]:hover svg {{
+            color: var(--ml-primary) !important;
+            fill: var(--ml-primary) !important;
         }}
-        html body section[data-testid="stSidebar"] div[data-baseweb="select"] span,
-        html body section[data-testid="stSidebar"] div[data-baseweb="select"] svg,
-        html body section[data-testid="stSidebar"] div[data-testid="stWidgetLabel"] p,
-        html body section[data-testid="stSidebar"] label {{
+
+        /* MultiSelect Selected Value Pills (`[data-tag]`) */
+        div[data-testid="stMultiSelect"] [data-tag] {{
+            background-color: #C2185B !important;
+            color: #FFFFFF !important;
+            border: 1px solid #AD1457 !important;
+            border-radius: 7px !important;
+        }}
+        div[data-testid="stMultiSelect"] [data-tag] *,
+        div[data-testid="stMultiSelect"] [data-tag] span,
+        div[data-testid="stMultiSelect"] [data-tag] button,
+        div[data-testid="stMultiSelect"] [data-tag] svg {{
             color: #FFFFFF !important;
             fill: #FFFFFF !important;
+            -webkit-text-fill-color: #FFFFFF !important;
+            background: transparent !important;
         }}
-        div[data-baseweb="popover"] ul[role="listbox"],
-        ul[data-testid="stSelectboxVirtualDropdown"] {{
+
+        /* Dropdown Listbox Portals (`stSelectboxVirtualDropdown`, `stMultiSelectDropdown`, React Aria `listbox`) */
+        div[data-testid="stSelectboxVirtualDropdown"],
+        div[data-testid="stMultiSelectDropdown"],
+        ul[data-testid="stSelectboxVirtualDropdown"],
+        div[role="listbox"][data-rac],
+        ul[role="listbox"] {{
             background-color: var(--ml-surface) !important;
             border: 1px solid var(--ml-border-strong) !important;
+            border-radius: 11px !important;
+            color: var(--ml-ink) !important;
+            box-shadow: 0 16px 38px -8px rgba(0, 0, 0, {0.68 if is_dark else 0.18}) !important;
         }}
-        div[data-baseweb="popover"] li[role="option"],
-        ul[data-testid="stSelectboxVirtualDropdown"] li {{
-            background-color: var(--ml-surface) !important;
+        div[data-testid="stSelectboxVirtualDropdown"] [role="option"],
+        div[data-testid="stMultiSelectDropdown"] [role="option"],
+        div[role="listbox"][data-rac] [role="option"],
+        ul[role="listbox"] li[role="option"] {{
+            background-color: transparent !important;
             color: var(--ml-ink) !important;
         }}
-        div[data-baseweb="popover"] li[role="option"]:hover,
-        ul[data-testid="stSelectboxVirtualDropdown"] li:hover {{
+        div[data-testid="stSelectboxVirtualDropdown"] [role="option"] *,
+        div[data-testid="stMultiSelectDropdown"] [role="option"] *,
+        div[role="listbox"][data-rac] [role="option"] * {{
+            color: inherit !important;
+        }}
+        div[data-testid="stSelectboxVirtualDropdown"] [role="option"]:hover,
+        div[data-testid="stSelectboxVirtualDropdown"] [role="option"][data-hovered="true"],
+        div[data-testid="stSelectboxVirtualDropdown"] [role="option"][data-focused="true"],
+        div[data-testid="stSelectboxVirtualDropdown"] [role="option"][aria-selected="true"],
+        div[data-testid="stMultiSelectDropdown"] [role="option"]:hover,
+        div[data-testid="stMultiSelectDropdown"] [role="option"][data-hovered="true"],
+        div[data-testid="stMultiSelectDropdown"] [role="option"][data-focused="true"],
+        div[data-testid="stMultiSelectDropdown"] [role="option"][aria-selected="true"] {{
             background-color: var(--ml-primary-soft) !important;
             color: var(--ml-primary) !important;
+            font-weight: 600 !important;
+        }}
+
+        /* Toast Notifications (`stToast` — Fix White-on-White in Dark Mode!) */
+        div[data-testid="stToast"] {{
+            background-color: var(--ml-surface) !important;
+            color: var(--ml-ink) !important;
+            border: 1px solid var(--ml-primary-border) !important;
+            border-left: 4px solid var(--ml-primary) !important;
+            border-radius: 13px !important;
+            box-shadow: 0 14px 34px -6px rgba(0, 0, 0, {0.68 if is_dark else 0.18}) !important;
+        }}
+        div[data-testid="stToast"] [data-testid="stToastText"],
+        div[data-testid="stToast"] [data-testid="stToastText"] *,
+        div[data-testid="stToast"] p,
+        div[data-testid="stToast"] span:not([data-testid="stIconMaterial"]) {{
+            color: var(--ml-ink) !important;
+        }}
+        div[data-testid="stToast"] [data-testid="stToastDynamicIcon"],
+        div[data-testid="stToast"] [data-testid="stToastDynamicIcon"] *,
+        div[data-testid="stToast"] span[data-testid="stIconMaterial"] {{
+            color: var(--ml-primary) !important;
+            fill: var(--ml-primary) !important;
+        }}
+        div[data-testid="stToast"] [data-testid="stToastViewButton"] {{
+            color: var(--ml-primary) !important;
+            background: transparent !important;
+            font-weight: 600 !important;
+        }}
+        div[data-testid="stToast"] button[aria-label="Close"] {{
+            color: var(--ml-muted) !important;
+            background: transparent !important;
+        }}
+        div[data-testid="stToast"] button[aria-label="Close"]:hover {{
+            color: var(--ml-primary) !important;
+        }}
+
+        /* Tooltips */
+        .stTooltipContent,
+        div[role="tooltip"] {{
+            background-color: var(--ml-surface) !important;
+            color: var(--ml-ink) !important;
+            border: 1px solid var(--ml-border-strong) !important;
+            border-radius: 9px !important;
+            box-shadow: 0 10px 24px -6px rgba(0, 0, 0, {0.62 if is_dark else 0.16}) !important;
+        }}
+        .stTooltipContent * {{
+            color: var(--ml-ink) !important;
         }}
 
         /* React Aria DateInput & Calendar Popup (Streamlit 1.67 — Dual Light/Dark Mode!) */
@@ -1094,6 +1269,29 @@ def inject_global_css(theme_mode: str = "light", show_sidebar: bool = True) -> N
             border-color: var(--ml-border-strong) !important;
             color: var(--ml-ink) !important;
         }}
+        div[data-testid="stFileUploaderDropzone"] small,
+        div[data-testid="stFileUploaderDropzone"] span,
+        div[data-testid="stFileUploaderDropzone"] div {{
+            color: var(--ml-ink-sec) !important;
+        }}
+        div[data-testid="stFileUploaderDropzone"] button {{
+            background-color: {btn_bg} !important;
+            color: var(--ml-ink) !important;
+            border: 1px solid var(--ml-border-strong) !important;
+        }}
+        div[data-testid="stNumberInputContainer"],
+        div[data-testid="stNumberInputContainer"] > div {{
+            background-color: {input_bg} !important;
+            border-color: var(--ml-border-strong) !important;
+        }}
+        div[data-testid="stPopoverBody"] [data-testid="stMarkdownContainer"] p,
+        div[data-testid="stPopoverBody"] [data-testid="stWidgetLabel"] p,
+        div[data-testid="stPopoverBody"] label {{
+            color: var(--ml-ink) !important;
+        }}
+        div[data-testid="stPopoverBody"] [data-testid="stCaptionContainer"] p {{
+            color: var(--ml-muted) !important;
+        }}
         div[data-testid="stChatMessage"] {{
             background-color: var(--ml-surface) !important;
             border: 1px solid var(--ml-border) !important;
@@ -1109,11 +1307,51 @@ def inject_global_css(theme_mode: str = "light", show_sidebar: bool = True) -> N
         div[data-testid="stExpander"] summary p {{
             color: var(--ml-ink) !important;
         }}
+        /* Streamlit 1.67 Modal/Dialog Portal (`div[data-testid="stDialog"] > div` holds bgColor; inner Dialog is `<section role="dialog">`) */
+        div[data-testid="stDialog"] {{
+            background-color: {'rgba(5, 3, 12, 0.72)' if is_dark else 'rgba(15, 23, 42, 0.42)'} !important;
+        }}
+        div[data-testid="stDialog"] > div,
+        div[data-testid="stDialog"] [role="dialog"],
+        div[data-testid="stDialog"] section[role="dialog"],
         div[data-testid="stDialog"] div[role="dialog"] {{
             background-color: var(--ml-surface) !important;
             color: var(--ml-ink) !important;
-            border: 1px solid var(--ml-border-strong) !important;
+            border-color: var(--ml-border-strong) !important;
             border-radius: 16px !important;
+        }}
+        div[data-testid="stDialog"] > div {{
+            border: 1px solid var(--ml-border-strong) !important;
+            box-shadow: 0 24px 60px -12px rgba(0, 0, 0, {0.72 if is_dark else 0.24}) !important;
+        }}
+        div[data-testid="stDialog"] h1,
+        div[data-testid="stDialog"] h2,
+        div[data-testid="stDialog"] h3,
+        div[data-testid="stDialog"] h4,
+        div[data-testid="stDialog"] [data-testid="stHeadingWithActionElements"] *,
+        div[data-testid="stDialog"] [data-testid="stWidgetLabel"] p,
+        div[data-testid="stDialog"] [data-testid="stWidgetLabel"] label {{
+            color: var(--ml-ink) !important;
+        }}
+        div[data-testid="stDialog"] [data-testid="stCaptionContainer"] p {{
+            color: var(--ml-muted) !important;
+        }}
+        div[data-testid="stDialog"] a {{
+            color: var(--ml-primary) !important;
+        }}
+        div[data-testid="stDialog"] button[aria-label="Close"] {{
+            color: var(--ml-ink) !important;
+            background: transparent !important;
+            border-radius: 8px !important;
+        }}
+        div[data-testid="stDialog"] button[aria-label="Close"]:hover {{
+            color: var(--ml-primary) !important;
+            background: var(--ml-primary-soft) !important;
+        }}
+        div[data-testid="stForm"] {{
+            background-color: var(--ml-surface-alt) !important;
+            border-color: var(--ml-border) !important;
+            border-radius: 14px !important;
         }}
         button[data-testid="stNumberInputStepUp"],
         button[data-testid="stNumberInputStepDown"] {{
@@ -1121,9 +1359,60 @@ def inject_global_css(theme_mode: str = "light", show_sidebar: bool = True) -> N
             color: var(--ml-ink) !important;
             border-color: var(--ml-border-strong) !important;
         }}
+        button[data-testid="stNumberInputStepUp"] svg,
+        button[data-testid="stNumberInputStepDown"] svg {{
+            fill: var(--ml-ink) !important;
+            color: var(--ml-ink) !important;
+        }}
+        /* Bottom Fixed Chat Dock (`stBottom` — fix stark white bar in Dark Mode!) */
+        div[data-testid="stBottom"] {{
+            background: transparent !important;
+        }}
+        div[data-testid="stBottom"] > div {{
+            background: {'linear-gradient(180deg, rgba(13, 10, 20, 0.0) 0%, rgba(13, 10, 20, 0.90) 34%, #0D0A14 100%)' if is_dark else 'linear-gradient(180deg, rgba(247, 246, 250, 0.0) 0%, rgba(247, 246, 250, 0.90) 34%, #F7F6FA 100%)'} !important;
+            background-color: transparent !important;
+        }}
+        div[data-testid="stBottomBlockContainer"] {{
+            background: transparent !important;
+            padding-top: 12px !important;
+            padding-bottom: 18px !important;
+            max-width: 920px !important;
+        }}
+        div[data-testid="stChatInput"],
         div[data-testid="stChatInput"] > div {{
             background-color: {input_bg} !important;
-            border-color: var(--ml-border-strong) !important;
+            border: 1.5px solid var(--ml-border-strong) !important;
+            border-radius: 16px !important;
+            box-shadow: {'0 10px 30px -6px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(244, 114, 182, 0.10)' if is_dark else '0 8px 24px -6px rgba(24, 16, 36, 0.10)'} !important;
+            transition: border-color 180ms ease, box-shadow 180ms ease !important;
+        }}
+        div[data-testid="stChatInput"] > div:focus-within {{
+            border-color: var(--ml-primary) !important;
+            box-shadow: {'0 10px 30px -6px rgba(0, 0, 0, 0.72), 0 0 0 3px rgba(244, 114, 182, 0.22)' if is_dark else '0 8px 26px -6px rgba(194, 24, 91, 0.16), 0 0 0 3px rgba(194, 24, 91, 0.14)'} !important;
+        }}
+        div[data-testid="stChatInput"] textarea {{
+            background-color: transparent !important;
+            color: var(--ml-ink) !important;
+        }}
+        button[data-testid="stChatInputSubmitButton"]:disabled {{
+            background-color: var(--ml-surface-alt) !important;
+            color: var(--ml-muted) !important;
+            border: 1px solid var(--ml-border-strong) !important;
+            border-radius: 11px !important;
+        }}
+        button[data-testid="stChatInputSubmitButton"]:disabled svg {{
+            fill: var(--ml-muted) !important;
+            color: var(--ml-muted) !important;
+        }}
+        button[data-testid="stChatInputSubmitButton"]:not(:disabled) {{
+            background: linear-gradient(135deg, #D81B60 0%, #AD1457 100%) !important;
+            color: #FFFFFF !important;
+            border: 1px solid #AD1457 !important;
+            border-radius: 11px !important;
+        }}
+        button[data-testid="stChatInputSubmitButton"]:not(:disabled) svg {{
+            fill: #FFFFFF !important;
+            color: #FFFFFF !important;
         }}
 
         /* ==============================================================
@@ -1489,7 +1778,9 @@ def inject_global_css(theme_mode: str = "light", show_sidebar: bool = True) -> N
         main button[data-testid="stBaseButton-primary"]:hover,
         main button[data-testid="stBaseButton-primaryFormSubmit"]:hover,
         div[data-testid="stDialog"] button[data-testid="stBaseButton-primary"]:hover,
-        div[data-testid="stPopoverBody"] button[data-testid="stBaseButton-primary"]:hover {{
+        div[data-testid="stDialog"] button[data-testid="stBaseButton-primaryFormSubmit"]:hover,
+        div[data-testid="stPopoverBody"] button[data-testid="stBaseButton-primary"]:hover,
+        div[data-testid="stPopoverBody"] button[data-testid="stBaseButton-primaryFormSubmit"]:hover {{
             transform: translateY(-1px) !important;
             box-shadow: 0 6px 16px rgba(216, 27, 96, 0.36) !important;
             filter: brightness(1.05) !important;
@@ -1508,7 +1799,9 @@ def inject_global_css(theme_mode: str = "light", show_sidebar: bool = True) -> N
         main div[data-testid="stPopover"] > div > button,
         main div[data-testid="stPopover"] button[data-testid="stPopoverButton"],
         div[data-testid="stDialog"] button[data-testid="stBaseButton-secondary"],
-        div[data-testid="stPopoverBody"] button[data-testid="stBaseButton-secondary"] {{
+        div[data-testid="stDialog"] button[data-testid="stBaseButton-secondaryFormSubmit"],
+        div[data-testid="stPopoverBody"] button[data-testid="stBaseButton-secondary"],
+        div[data-testid="stPopoverBody"] button[data-testid="stBaseButton-secondaryFormSubmit"] {{
             background-color: {btn_bg} !important;
             color: var(--ml-ink) !important;
             border: 1px solid var(--ml-border-strong) !important;
@@ -1521,7 +1814,9 @@ def inject_global_css(theme_mode: str = "light", show_sidebar: bool = True) -> N
         main div[data-testid="stPopover"] > div > button *,
         main div[data-testid="stPopover"] button[data-testid="stPopoverButton"] *,
         div[data-testid="stDialog"] button[data-testid="stBaseButton-secondary"] *,
-        div[data-testid="stPopoverBody"] button[data-testid="stBaseButton-secondary"] * {{
+        div[data-testid="stDialog"] button[data-testid="stBaseButton-secondaryFormSubmit"] *,
+        div[data-testid="stPopoverBody"] button[data-testid="stBaseButton-secondary"] *,
+        div[data-testid="stPopoverBody"] button[data-testid="stBaseButton-secondaryFormSubmit"] * {{
             color: var(--ml-ink) !important;
             fill: var(--ml-ink) !important;
         }}
@@ -1530,7 +1825,9 @@ def inject_global_css(theme_mode: str = "light", show_sidebar: bool = True) -> N
         main div[data-testid="stPopover"] > div > button:hover,
         main div[data-testid="stPopover"] button[data-testid="stPopoverButton"]:hover,
         div[data-testid="stDialog"] button[data-testid="stBaseButton-secondary"]:hover,
-        div[data-testid="stPopoverBody"] button[data-testid="stBaseButton-secondary"]:hover {{
+        div[data-testid="stDialog"] button[data-testid="stBaseButton-secondaryFormSubmit"]:hover,
+        div[data-testid="stPopoverBody"] button[data-testid="stBaseButton-secondary"]:hover,
+        div[data-testid="stPopoverBody"] button[data-testid="stBaseButton-secondaryFormSubmit"]:hover {{
             border-color: var(--ml-primary) !important;
             background-color: {btn_hover_bg} !important;
             transform: translateY(-1px) !important;
@@ -1540,12 +1837,49 @@ def inject_global_css(theme_mode: str = "light", show_sidebar: bool = True) -> N
         main div[data-testid="stPopover"] > div > button:hover *,
         main div[data-testid="stPopover"] button[data-testid="stPopoverButton"]:hover *,
         div[data-testid="stDialog"] button[data-testid="stBaseButton-secondary"]:hover *,
-        div[data-testid="stPopoverBody"] button[data-testid="stBaseButton-secondary"]:hover * {{
+        div[data-testid="stDialog"] button[data-testid="stBaseButton-secondaryFormSubmit"]:hover *,
+        div[data-testid="stPopoverBody"] button[data-testid="stBaseButton-secondary"]:hover *,
+        div[data-testid="stPopoverBody"] button[data-testid="stBaseButton-secondaryFormSubmit"]:hover * {{
             color: var(--ml-primary) !important;
             fill: var(--ml-primary) !important;
         }}
-        main button[data-testid="stBaseButton-tertiary"] * {{
+        main button[data-testid="stBaseButton-tertiary"],
+        main button[data-testid="stBaseButton-tertiaryFormSubmit"],
+        div[data-testid="stDialog"] button[data-testid="stBaseButton-tertiary"],
+        div[data-testid="stDialog"] button[data-testid="stBaseButton-tertiaryFormSubmit"],
+        div[data-testid="stPopoverBody"] button[data-testid="stBaseButton-tertiary"],
+        div[data-testid="stPopoverBody"] button[data-testid="stBaseButton-tertiaryFormSubmit"] {{
+            background-color: transparent !important;
             color: var(--ml-ink-sec) !important;
+            border: 1px solid transparent !important;
+            border-radius: 10px !important;
+        }}
+        main button[data-testid="stBaseButton-tertiary"] *,
+        main button[data-testid="stBaseButton-tertiaryFormSubmit"] *,
+        div[data-testid="stDialog"] button[data-testid="stBaseButton-tertiary"] *,
+        div[data-testid="stDialog"] button[data-testid="stBaseButton-tertiaryFormSubmit"] *,
+        div[data-testid="stPopoverBody"] button[data-testid="stBaseButton-tertiary"] *,
+        div[data-testid="stPopoverBody"] button[data-testid="stBaseButton-tertiaryFormSubmit"] * {{
+            color: var(--ml-ink-sec) !important;
+            fill: var(--ml-ink-sec) !important;
+        }}
+        main button[data-testid="stBaseButton-tertiary"]:hover,
+        main button[data-testid="stBaseButton-tertiaryFormSubmit"]:hover,
+        div[data-testid="stDialog"] button[data-testid="stBaseButton-tertiary"]:hover,
+        div[data-testid="stDialog"] button[data-testid="stBaseButton-tertiaryFormSubmit"]:hover,
+        div[data-testid="stPopoverBody"] button[data-testid="stBaseButton-tertiary"]:hover,
+        div[data-testid="stPopoverBody"] button[data-testid="stBaseButton-tertiaryFormSubmit"]:hover {{
+            background-color: var(--ml-surface-alt) !important;
+            color: var(--ml-primary) !important;
+        }}
+        main button[data-testid="stBaseButton-tertiary"]:hover *,
+        main button[data-testid="stBaseButton-tertiaryFormSubmit"]:hover *,
+        div[data-testid="stDialog"] button[data-testid="stBaseButton-tertiary"]:hover *,
+        div[data-testid="stDialog"] button[data-testid="stBaseButton-tertiaryFormSubmit"]:hover *,
+        div[data-testid="stPopoverBody"] button[data-testid="stBaseButton-tertiary"]:hover *,
+        div[data-testid="stPopoverBody"] button[data-testid="stBaseButton-tertiaryFormSubmit"]:hover * {{
+            color: var(--ml-primary) !important;
+            fill: var(--ml-primary) !important;
         }}
 
         /* ==============================================================
@@ -1565,7 +1899,7 @@ def inject_global_css(theme_mode: str = "light", show_sidebar: bool = True) -> N
             min-width: 54px !important;
             padding: 0 !important;
             border-radius: 9999px !important;
-            background: linear-gradient(145deg, #EC4899 0%, #C2185B 55%, #880E4F 100%) !important;
+            background: linear-gradient(145deg, #C2185B 0%, #AD1457 55%, #880E4F 100%) !important;
             color: #FFFFFF !important;
             border: 1.5px solid rgba(255,255,255,0.35) !important;
             box-shadow: 0 10px 26px -4px rgba(194, 24, 91, 0.55) !important;
@@ -1590,6 +1924,7 @@ def inject_global_css(theme_mode: str = "light", show_sidebar: bool = True) -> N
         }}
         div[data-testid="stPopoverBody"] {{
             background-color: var(--ml-surface) !important;
+            color: var(--ml-ink) !important;
             border: 1px solid var(--ml-border-strong) !important;
             border-radius: 16px !important;
             min-width: 350px !important;
@@ -1598,24 +1933,30 @@ def inject_global_css(theme_mode: str = "light", show_sidebar: bool = True) -> N
         }}
 
         /* ==============================================================
-           SIDEBAR SELECTBOX OVERRIDE & RESPONSIVE BREAKPOINTS
+           SIDEBAR REACT ARIA SELECTBOX OVERRIDE & RESPONSIVE BREAKPOINTS
            ============================================================== */
-        [data-testid="stSidebar"] [data-testid="stWidgetLabel"] p,
-        [data-testid="stSidebar"] label p,
-        [data-testid="stSidebar"] label {{
-            color: rgba(255, 255, 255, 0.90) !important;
+        section[data-testid="stSidebar"] [data-testid="stWidgetLabel"] p,
+        section[data-testid="stSidebar"] label p,
+        section[data-testid="stSidebar"] label {{
+            color: rgba(255, 255, 255, 0.92) !important;
         }}
-        [data-testid="stSidebar"] [data-baseweb="select"] > div {{
-            background-color: rgba(15, 10, 25, 0.30) !important;
-            border: 1px solid rgba(255, 255, 255, 0.30) !important;
+        section[data-testid="stSidebar"] div[data-testid="stSelectbox"] div[data-rac] > div,
+        section[data-testid="stSidebar"] div[data-testid="stSelectbox"] div:has(> button[aria-label="Open"]) {{
+            background-color: var(--ml-sb-select-bg) !important;
+            border: 1px solid var(--ml-sb-select-border) !important;
             color: #FFFFFF !important;
         }}
-        [data-testid="stSidebar"] [data-baseweb="select"] > div *,
-        [data-testid="stSidebar"] [data-baseweb="select"] input {{
+        section[data-testid="stSidebar"] div[data-testid="stSelectbox"] input,
+        section[data-testid="stSidebar"] div[data-testid="stSelectbox"] button[aria-label="Open"] svg,
+        section[data-testid="stSidebar"] div[data-testid="stSelectbox"] button[aria-label="Clear value"] svg {{
             background-color: transparent !important;
             color: #FFFFFF !important;
             -webkit-text-fill-color: #FFFFFF !important;
             fill: #FFFFFF !important;
+        }}
+        section[data-testid="stSidebar"] div[data-testid="stSelectbox"] input::placeholder {{
+            color: rgba(255, 255, 255, 0.72) !important;
+            -webkit-text-fill-color: rgba(255, 255, 255, 0.72) !important;
         }}
 
         @media (max-width: 1200px) {{

@@ -30,9 +30,13 @@ from ui.service_adapter import (
     get_ml_evaluation,
     get_webhook_port,
     is_webhook_server_healthy,
+    list_user_sessions,
     load_fixed_expenses,
+    render_user_avatar_html,
+    revoke_all_user_sessions,
+    revoke_session_by_id,
 )
-from ui.theme import format_budget_approx, format_daily_rate, format_vnd, get_palette
+from ui.theme import format_budget_approx, format_daily_rate, format_relative_time_vi, format_vnd, get_palette
 
 
 def render(
@@ -363,29 +367,132 @@ def render(
                 icon_name="shield_check",
                 theme_mode=theme_mode,
             )
+            av_html_lg = render_user_avatar_html(
+                user,
+                size=56,
+                border_css=f"2px solid {p['primary']}",
+            )
             st.markdown(
                 f"""
+                <div style="display:flex;align-items:center;gap:14px;margin-bottom:10px;padding:8px 10px;
+                            border-radius:12px;background:{p['surface_alt']};border:1px solid {p['border']};">
+                    {av_html_lg}
+                    <div style="min-width:0;flex:1;">
+                        <div style="font-size:0.95rem;font-weight:700;color:{p['ink']};">{html.escape(user.get('full_name') or '—')}</div>
+                        <div style="font-size:0.78rem;color:{p['muted']};margin-top:2px;">{html.escape(user.get('occupation') or '—')}</div>
+                    </div>
+                </div>
                 <div style="font-size:0.84rem;color:{p['ink_secondary']};line-height:1.65;margin-bottom:10px;">
-                    <div><strong>{'Họ và tên' if lang == 'vi' else 'Full Name'}:</strong> {html.escape(user.get('full_name') or '—')}</div>
-                    <div><strong>{'Nghề nghiệp' if lang == 'vi' else 'Occupation'}:</strong> {html.escape(user.get('occupation') or '—')}</div>
                     <div><strong>{'Thu nhập dự kiến' if lang == 'vi' else 'Monthly Income'}:</strong> <span class="ml-num">{html.escape(format_vnd(user.get('monthly_income') or 0))}</span></div>
                     <div><strong>{'Mục tiêu ưu tiên' if lang == 'vi' else 'Primary Goal'}:</strong> {html.escape(user.get('financial_goal') or '—')}</div>
                 </div>
                 """,
                 unsafe_allow_html=True,
             )
-            if st.button(
-                "Chỉnh sửa hồ sơ" if lang == "vi" else "Edit Profile",
-                icon=":material/manage_accounts:",
-                key="settings_edit_profile_btn",
-                width="stretch",
-            ):
-                st.session_state["show_quick_capture_modal"] = False
-                st.session_state["show_bank_preview_modal"] = False
-                st.session_state.pop("active_bill_modal_tx", None)
-                st.session_state.pop("pending_delete_tx_id", None)
-                st.session_state["show_profile_modal"] = True
-                st.rerun()
+            p_b1, p_b2 = st.columns(2, gap="small")
+            with p_b1:
+                if st.button(
+                    t("av_change_btn", lang),
+                    icon=":material/photo_camera:",
+                    key="settings_edit_avatar_btn",
+                    width="stretch",
+                ):
+                    st.session_state["show_quick_capture_modal"] = False
+                    st.session_state["show_bank_preview_modal"] = False
+                    st.session_state["show_logout_confirm_modal"] = False
+                    st.session_state.pop("active_bill_modal_tx", None)
+                    st.session_state.pop("pending_delete_tx_id", None)
+                    st.session_state["av_studio_open"] = True
+                    st.session_state["show_profile_modal"] = True
+                    st.rerun()
+            with p_b2:
+                if st.button(
+                    "Chỉnh sửa hồ sơ" if lang == "vi" else "Edit Profile",
+                    icon=":material/manage_accounts:",
+                    key="settings_edit_profile_btn",
+                    width="stretch",
+                ):
+                    st.session_state["show_quick_capture_modal"] = False
+                    st.session_state["show_bank_preview_modal"] = False
+                    st.session_state["show_logout_confirm_modal"] = False
+                    st.session_state.pop("active_bill_modal_tx", None)
+                    st.session_state.pop("pending_delete_tx_id", None)
+                    st.session_state["show_profile_modal"] = True
+                    st.rerun()
+
+    st.markdown("<div style='height:12px;'></div>", unsafe_allow_html=True)
+
+    # ------------------------------------------------------------------
+    # Section 2B: Active Signed-In Devices (Session Management)
+    # ------------------------------------------------------------------
+    with st.container(border=True):
+        render_section_header(
+            t("devices_title", lang),
+            t("devices_sub", lang),
+            icon_name="shield_check",
+            theme_mode=theme_mode,
+        )
+        active_tok = str(st.session_state.get("active_session_token") or "").strip()
+        sessions = list_user_sessions(uid, current_token=active_tok)
+        other_sessions = [s for s in sessions if not s["is_current"]]
+
+        if not sessions:
+            st.caption(t("devices_empty", lang))
+        else:
+            for idx, sess in enumerate(sessions):
+                s_id = sess["session_id"]
+                rel_last = format_relative_time_vi(sess["last_seen_at"], lang=lang)
+                mode_lbl = t("devices_remember_30d", lang) if sess["remember_me"] else t("devices_temp_12h", lang)
+                this_badge = (
+                    f'<span class="ml-pill ml-pill-success" style="font-size:0.70rem;padding:2px 8px;margin-left:6px;">'
+                    f'{html.escape(t("devices_this_badge", lang))}</span>'
+                    if sess["is_current"]
+                    else ""
+                )
+
+                d_info, d_act = st.columns([3.4, 1.1], gap="small", vertical_alignment="center")
+                with d_info:
+                    st.markdown(
+                        f"""
+                        <div style="padding:4px 2px;">
+                            <div style="font-size:0.88rem;font-weight:700;color:{p['ink']};display:flex;align-items:center;flex-wrap:wrap;">
+                                <span>{html.escape(sess['device_label'])}</span>{this_badge}
+                            </div>
+                            <div style="font-size:0.76rem;color:{p['muted']};margin-top:2px;">
+                                {html.escape(t('devices_last_seen', lang))}: <strong>{html.escape(rel_last)}</strong> · {html.escape(mode_lbl)}
+                            </div>
+                        </div>
+                        """,
+                        unsafe_allow_html=True,
+                    )
+                with d_act:
+                    if not sess["is_current"]:
+                        if st.button(
+                            t("devices_revoke_btn", lang),
+                            icon=":material/logout:",
+                            key=f"settings_revoke_sess_{s_id}",
+                            width="stretch",
+                        ):
+                            revoke_session_by_id(uid, s_id)
+                            st.toast(t("devices_revoked_toast", lang), icon=":material/check_circle:")
+                            st.rerun()
+                if idx < len(sessions) - 1:
+                    st.markdown(
+                        f"<hr style='margin:6px 0;border:none;border-top:1px solid {p['border']};opacity:0.7;'/>",
+                        unsafe_allow_html=True,
+                    )
+
+            if other_sessions:
+                st.markdown("<div style='height:8px;'></div>", unsafe_allow_html=True)
+                if st.button(
+                    t("devices_revoke_others_btn", lang),
+                    icon=":material/phonelink_erase:",
+                    key="settings_revoke_other_devices_btn",
+                    type="secondary",
+                ):
+                    revoke_all_user_sessions(uid, except_token=active_tok)
+                    st.toast(t("devices_revoked_toast", lang), icon=":material/check_circle:")
+                    st.rerun()
 
     # ------------------------------------------------------------------
     # Section 3: Developer Diagnostics (STRICTLY gated by MONEYLENS_DEV=1)

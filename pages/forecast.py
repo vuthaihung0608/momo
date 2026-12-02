@@ -16,7 +16,8 @@ from ui.components import (
     render_kpi_card,
     render_section_header,
 )
-from ui.i18n import cat_label, t
+from ui.i18n import cat_label, fmt_month_label, t
+from ui.icons import icon_svg
 from ui.layout import open_quick_capture_modal
 from ui.service_adapter import forecast_cashflow, load_fixed_expenses
 from ui.theme import (
@@ -298,7 +299,19 @@ def render(
             apply_vnd_axis(fig, all_band_vals, axis="y")
             st.plotly_chart(fig, theme=None, config={"displayModeBar": False})
 
-        bullets_html = "".join(f"<li style='margin-bottom:4px;'>{pt}</li>" for pt in forecast["explanation_points"])
+        clean_points: list[str] = []
+        for pt in forecast["explanation_points"]:
+            txt_pt = str(pt)
+            if not dev_active:
+                txt_pt = re.sub(
+                    r"Mô hình\s+\*\*[^*]+\*\*",
+                    f"**{t('fc_pace_model_lbl', lang)}**",
+                    txt_pt,
+                )
+                for tech_tok in ("Moving Average Baseline", "Moving Average", "Statsmodels", "SES", "WMA"):
+                    txt_pt = txt_pt.replace(tech_tok, t("fc_pace_model_lbl", lang))
+            clean_points.append(txt_pt)
+        bullets_html = "".join(f"<li style='margin-bottom:4px;'>{pt}</li>" for pt in clean_points)
         bullets_html = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", bullets_html)
         render_ai_banner(
             title="Giải thích xu hướng dự báo" if lang == "vi" else "Forecast Insights",
@@ -350,8 +363,9 @@ def render(
             st.text_input("Khoản mua lớn dự kiến" if lang == "vi" else "Planned Purchase", key="scen_extra_name")
             st.number_input("Số tiền (đ)" if lang == "vi" else "Amount (VND)", min_value=0, max_value=100_000_000, step=500_000, key="scen_extra_cost")
 
+            is_dark = str(theme_mode).lower() == "dark"
             d30 = forecast["savings_vs_base_30d"]
-            dc = p["success_dark"] if d30 >= 0 else p["danger_dark"]
+            dc = (p["success"] if is_dark else p["success_dark"]) if d30 >= 0 else (p["danger"] if is_dark else p["danger_dark"])
             dbg = p["success_soft"] if d30 >= 0 else p["danger_soft"]
             dbd = p["success_border"] if d30 >= 0 else p["danger_border"]
             after_lbl = "Số dư sau 30 ngày" if lang == "vi" else "Balance after 30 days"
@@ -391,34 +405,48 @@ def render(
     if isinstance(cat_fc_df, pd.DataFrame) and not cat_fc_df.empty:
         st.markdown("<div style='height:12px;'></div>", unsafe_allow_html=True)
         with st.container(border=True):
-            fc_month_lbl = wma_fc.get("forecast_month") or ("tháng tới" if lang == "vi" else "next month")
+            raw_fm = str(wma_fc.get("forecast_month") or "").strip()
+            fc_month_lbl = fmt_month_label(raw_fm, lang=lang) if raw_fm else t("fc_next_month_fallback", lang)
             months_used = int(wma_fc.get("history_months_used", 0))
-            sub_txt = (
-                f"Dự báo Weighted Moving Average cho {fc_month_lbl} (dựa trên {months_used} tháng hoàn chỉnh gần nhất)"
-                if lang == "vi"
-                else f"Weighted Moving Average forecast for {fc_month_lbl} (based on last {months_used} complete month(s))"
-            )
+            sub_txt = t("fc_cat_pred_sub_tpl", lang).format(m=fc_month_lbl, n=months_used)
+            if dev_active:
+                sub_txt = f"{sub_txt} · Weighted Moving Average"
             render_section_header(
-                "Dự báo chi tiêu theo danh mục" if lang == "vi" else "Predicted Expense by Category",
+                t("fc_cat_pred_title", lang),
                 sub_txt,
                 icon_name="pie_chart",
                 theme_mode=theme_mode,
             )
             wm1, wm2, wm3 = st.columns(3)
             wm1.metric(
-                "Thu dự kiến (WMA)" if lang == "vi" else "Predicted Income (WMA)",
+                t("fc_pred_inc_lbl", lang),
                 format_vnd(wma_fc.get("predicted_income", 0.0)),
             )
             wm2.metric(
-                "Chi dự kiến (WMA)" if lang == "vi" else "Predicted Expense (WMA)",
+                t("fc_pred_exp_lbl", lang),
                 format_vnd(wma_fc.get("predicted_expense", 0.0)),
             )
             wm3.metric(
-                "Dòng tiền ròng dự kiến" if lang == "vi" else "Predicted Net Cashflow",
+                t("fc_pred_net_lbl", lang),
                 format_vnd(wma_fc.get("predicted_net_cashflow", 0.0), show_sign=True),
             )
-            if wma_fc.get("warning"):
-                st.caption(f"⚠️ {wma_fc['warning']}")
+            raw_warn = str(wma_fc.get("warning") or "").strip()
+            if raw_warn:
+                m_cnt = re.search(r"Only\s+(\d+)\s+complete", raw_warn, flags=re.I)
+                if "partial-month" in raw_warn.lower():
+                    warn_disp = t("fc_warn_partial", lang)
+                elif m_cnt:
+                    warn_disp = t("fc_warn_short_tpl", lang).format(n=m_cnt.group(1))
+                elif "no valid" in raw_warn.lower():
+                    warn_disp = t("fc_warn_no_data", lang)
+                else:
+                    warn_disp = raw_warn if (lang == "en" or dev_active) else t("fc_warn_partial", lang)
+                w_ic = icon_svg("alert_triangle", color=p["warning"], size=14)
+                st.markdown(
+                    f"<div style='display:flex;align-items:center;gap:6px;font-size:0.79rem;color:{p['muted']};margin:6px 0 10px 0;'>"
+                    f"{w_ic}<span>{html.escape(warn_disp)}</span></div>",
+                    unsafe_allow_html=True,
+                )
 
             total_cat_fc = float(cat_fc_df["predicted_expense"].sum())
             rows_html = []

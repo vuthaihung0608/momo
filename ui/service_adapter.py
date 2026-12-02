@@ -26,11 +26,46 @@ from src.auth import (
     get_user_by_session_token,
     is_google_oauth_configured,
     list_google_accounts,
+    list_user_sessions,
     regenerate_webhook_token,
     register_user,
+    resolve_recent_device_accounts,
+    revoke_all_user_sessions,
+    revoke_session_by_id,
     sign_in_with_google_profile,
     update_user_budget,
     update_user_profile,
+    validate_session_token,
+)
+from src.avatar_store import (
+    CAPYGO_AVATAR_PRESETS,
+    build_crop_preview_data_uri,
+    get_preset_avatar_data_uri,
+    remove_user_avatar_step,
+    render_user_avatar_html,
+    resolve_user_avatar_src,
+    save_uploaded_user_avatar,
+    select_preset_user_avatar,
+)
+from src.chat_store import (
+    append_chat_message,
+    clear_all_user_chats,
+    create_chat_session,
+    delete_chat_session,
+    get_chat_session,
+    list_chat_sessions,
+    load_chat_messages,
+    rename_chat_session,
+    set_pin_chat_session,
+)
+from src.income_store import (
+    clamp_pay_day,
+    compute_fixed_cashflow_summary,
+    delete_fixed_income,
+    insert_fixed_income,
+    load_fixed_incomes,
+    next_expected_pay_date,
+    update_fixed_income,
 )
 from src.categorization import (
     categorize_transactions as _backend_categorize,

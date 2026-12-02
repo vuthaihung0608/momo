@@ -19,14 +19,19 @@ from ui.icons import icon_svg
 from ui.layout import open_quick_capture_modal
 from ui.service_adapter import (
     analyze_spending,
+    compute_fixed_cashflow_summary,
     delete_fixed_expense,
+    delete_fixed_income,
     filter_by_month,
     get_ignored_anomalies,
     get_ml_evaluation,
     insert_fixed_expense,
+    insert_fixed_income,
     load_fixed_expenses,
+    load_fixed_incomes,
     set_ignored_anomalies,
     update_fixed_expense,
+    update_fixed_income,
     update_transaction_category,
 )
 from ui.theme import (
@@ -186,35 +191,38 @@ def _inject_spending_scoped_css(theme_mode: str) -> None:
             width: 100%;
             overflow-x: auto;
             overflow-y: auto;
-            max-height: 235px;
-            border-top: 1px solid {p['border']};
+            max-height: 270px;
+            border: 1px solid {p['border']};
+            border-radius: 10px;
             background: transparent;
-            margin-top: 4px;
+            margin-top: 8px;
         }}
         .cg-sp-table {{
             width: 100%;
-            border-collapse: collapse;
+            border-collapse: separate;
+            border-spacing: 0;
             font-size: 0.82rem;
         }}
         .cg-sp-table thead th {{
             position: sticky;
             top: 0;
-            z-index: 1;
-            background: {p['surface']};
+            z-index: 2;
+            background: {p['surface_alt']};
             color: {p['muted']};
             font-size: 0.69rem;
             font-weight: 700;
             text-transform: uppercase;
             letter-spacing: 0.04em;
-            padding: 8px 10px;
-            border-bottom: 1px solid {p['border']};
+            padding: 9px 11px;
+            box-shadow: inset 0 -1px 0 {p['border']};
             text-align: left;
             white-space: nowrap;
         }}
         .cg-sp-table tbody td {{
-            padding: 8.5px 10px;
+            padding: 8.5px 11px;
             border-bottom: 1px solid {p['border']};
             color: {p['ink']};
+            vertical-align: middle;
             transition: background-color 140ms ease;
         }}
         .cg-sp-table tbody tr:last-child td {{
@@ -394,14 +402,14 @@ def _inject_spending_scoped_css(theme_mode: str) -> None:
             background-color: {pink_soft_bg} !important;
             border: 1px solid {pink_soft_border} !important;
             color: {pink_soft_ink} !important;
-            font-size: 0.69rem !important;
+            font-size: 0.76rem !important;
             font-weight: 700 !important;
-            padding: 0.22rem 0.42rem !important;
-            min-height: 32px !important;
+            padding: 0.28rem 0.68rem !important;
+            min-height: 34px !important;
             width: 100% !important;
             box-shadow: none !important;
             white-space: nowrap !important;
-            gap: 2px !important;
+            gap: 4px !important;
         }}
         main div[data-testid="stElementContainer"]:has(.cg-sp-pink-pill-marker) + div[data-testid="stElementContainer"] button:hover,
         main div[data-testid="stElementContainer"]:has(.cg-sp-pink-pill-marker) + div[data-testid="stElementContainer"] div[data-testid="stPopover"] button:hover {{
@@ -413,7 +421,7 @@ def _inject_spending_scoped_css(theme_mode: str) -> None:
         main div[data-testid="stElementContainer"]:has(.cg-sp-pink-pill-marker) + div[data-testid="stElementContainer"] div[data-testid="stPopover"] button * {{
             color: {pink_soft_ink} !important;
             fill: {pink_soft_ink} !important;
-            font-size: 0.69rem !important;
+            font-size: 0.76rem !important;
             font-weight: 700 !important;
             white-space: nowrap !important;
             overflow: visible !important;
@@ -508,9 +516,87 @@ def _inject_spending_scoped_css(theme_mode: str) -> None:
             border: 1px solid {p['border']};
             background: {p['surface_alt']};
         }}
+        /* Soft Emerald Pill CTA Button `+ Thêm khoản thu cố định` (strictly next sibling!) */
+        main div[data-testid="stElementContainer"]:has(.cg-sp-green-pill-marker) + div[data-testid="stElementContainer"] button {{
+            border-radius: 999px !important;
+            background: {'rgba(16, 185, 129, 0.16)' if is_dark else '#ECFDF5'} !important;
+            background-color: {'rgba(16, 185, 129, 0.16)' if is_dark else '#ECFDF5'} !important;
+            border: 1px solid {'#10B981' if is_dark else '#6EE7B7'} !important;
+            color: {'#34D399' if is_dark else '#047857'} !important;
+            font-size: 0.76rem !important;
+            font-weight: 700 !important;
+            padding: 0.28rem 0.68rem !important;
+            min-height: 34px !important;
+            width: 100% !important;
+            box-shadow: none !important;
+            white-space: nowrap !important;
+            gap: 4px !important;
+        }}
+        main div[data-testid="stElementContainer"]:has(.cg-sp-green-pill-marker) + div[data-testid="stElementContainer"] button:hover {{
+            background: {'rgba(16, 185, 129, 0.26)' if is_dark else '#D1FAE5'} !important;
+            background-color: {'rgba(16, 185, 129, 0.26)' if is_dark else '#D1FAE5'} !important;
+        }}
+        main div[data-testid="stElementContainer"]:has(.cg-sp-green-pill-marker) + div[data-testid="stElementContainer"] button * {{
+            color: {'#34D399' if is_dark else '#047857'} !important;
+            fill: {'#34D399' if is_dark else '#047857'} !important;
+            font-size: 0.76rem !important;
+            font-weight: 700 !important;
+            white-space: nowrap !important;
+        }}
+
+        /* Full-Width Monthly Fixed Cashflow Summary Strip */
+        .cg-sp-cf-grid {{
+            display: grid;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            gap: 12px;
+            margin: 10px 0 12px 0;
+        }}
+        .cg-sp-cf-metric {{
+            padding: 10px 14px;
+            border-radius: 12px;
+            border: 1px solid {p['border']};
+            background: {p['surface_alt']};
+        }}
+        .cg-sp-cf-lbl {{
+            font-size: 0.74rem;
+            font-weight: 600;
+            color: {p['muted']};
+            text-transform: uppercase;
+            letter-spacing: 0.03em;
+        }}
+        .cg-sp-cf-val {{
+            font-size: 1.15rem;
+            font-weight: 700;
+            margin-top: 3px;
+            font-variant-numeric: tabular-nums;
+            line-height: 1.25;
+        }}
+        .cg-sp-cf-track {{
+            width: 100%;
+            height: 10px;
+            border-radius: 999px;
+            background: {p['surface_alt']};
+            border: 1px solid {p['border']};
+            overflow: hidden;
+            margin-top: 6px;
+        }}
+        .cg-sp-cf-fill {{
+            height: 100%;
+            border-radius: 999px;
+            transition: width 240ms ease;
+        }}
         button:focus-visible, [role="button"]:focus-visible, summary:focus-visible {{
             outline: 2px solid {p['primary']} !important;
             outline-offset: 2px !important;
+        }}
+        @media (max-width: 1220px) {{
+            div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .cg-sp-kpi-row-marker) div[data-testid="stHorizontalBlock"] {{
+                flex-wrap: wrap !important;
+            }}
+            div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .cg-sp-kpi-row-marker) div[data-testid="stHorizontalBlock"] > div[data-testid="stColumn"] {{
+                min-width: calc(33.33% - 12px) !important;
+                flex: 1 1 calc(33.33% - 12px) !important;
+            }}
         }}
         @media (max-width: 960px) {{
             div[data-testid="stHorizontalBlock"] > div[data-testid="stColumn"] {{
@@ -518,6 +604,9 @@ def _inject_spending_scoped_css(theme_mode: str) -> None:
             }}
             .cg-sp-anom-inline {{
                 flex-wrap: wrap;
+            }}
+            .cg-sp-cf-grid {{
+                grid-template-columns: 1fr;
             }}
         }}
         @media (max-width: 640px) {{
@@ -1041,7 +1130,7 @@ def _render_anomalies_blush_card(
         }
 
         if total_cnt > 0 and len(ignored_in_period) > 0:
-            h_left, h_right = st.columns([1.35, 1.55], vertical_alignment="center")
+            h_left, h_right = st.columns([2.1, 1.4], vertical_alignment="center")
             with h_left:
                 ic_warn = icon_svg("alert_triangle", color=p["warning"], size=16)
                 st.markdown(
@@ -1132,7 +1221,7 @@ def _render_anomalies_blush_card(
 
             with st.container(border=True):
                 st.markdown('<span class="cg-sp-marker cg-sp-anom-row-marker"></span>', unsafe_allow_html=True)
-                c_main, c_cat_act, c_ign_act = st.columns([3.04, 1.12, 0.92], gap="small", vertical_alignment="center")
+                c_main, c_cat_act, c_ign_act = st.columns([5.2, 1.15, 0.95], gap="small", vertical_alignment="center")
                 with c_main:
                     st.markdown(
                         f'<div class="cg-sp-anom-inline">'
@@ -1227,13 +1316,13 @@ def _render_micro_spending_compact_card(
     theme_mode: str,
     lang: str,
 ) -> None:
-    """Bottom-Middle (~25% width): Compact summary card with circular pink chevron toggle for details."""
+    """Bottom-Left (50% width): Frequent micro-spending summary + habit chips + default 5-row table."""
     p = get_palette(theme_mode)
     cnt = int(micro.get("count", 0))
     tot = float(micro.get("total", 0.0))
     shr = float(micro.get("share_pct", 0.0))
     avg_val = (tot / cnt) if cnt > 0 else 0.0
-    is_open = bool(st.session_state.get("sp_micro_open", False))
+    is_open = bool(st.session_state.get("sp_micro_open", True))
 
     with st.container(border=True):
         st.markdown('<span class="cg-sp-marker cg-sp-compact-card-marker"></span>', unsafe_allow_html=True)
@@ -1250,13 +1339,19 @@ def _render_micro_spending_compact_card(
             else t("sp_micro_empty", lang)
         )
         avg_tip = f"{t('sp_micro_kpi_avg', lang)}: {format_vnd(avg_val)}" if cnt > 0 else ""
+        avg_pill = (
+            f' <span class="ml-pill ml-pill-neutral" style="margin-left:6px;">{html.escape(avg_tip)}</span>'
+            if avg_tip
+            else ""
+        )
 
-        c_sum, c_chev = st.columns([4.2, 1.0], vertical_alignment="center")
+        c_sum, c_chev = st.columns([4.8, 0.8], vertical_alignment="center")
         with c_sum:
             st.markdown(
                 f'<div title="{html.escape(avg_tip)}">'
                 f'<div class="cg-sp-big-num">{html.escape(format_vnd(tot))}</div>'
-                f'<div class="cg-sp-sub-meta">{html.escape(sub_txt)}</div>'
+                f'<div class="cg-sp-sub-meta" style="display:flex;align-items:center;flex-wrap:wrap;gap:4px;">'
+                f'<span>{html.escape(sub_txt)}</span>{avg_pill}</div>'
                 f'</div>',
                 unsafe_allow_html=True,
             )
@@ -1273,7 +1368,7 @@ def _render_micro_spending_compact_card(
                 st.session_state["sp_micro_open"] = not is_open
                 st.rerun()
 
-        if is_open and cnt > 0 and not micro_tx_df.empty:
+        if cnt > 0:
             hdf = micro.get("top_habits", pd.DataFrame())
             if hdf is not None and not hdf.empty:
                 chips_html = "".join(
@@ -1285,8 +1380,9 @@ def _render_micro_spending_compact_card(
                 )
                 st.markdown(f'<div class="cg-sp-habit-strip">{chips_html}</div>', unsafe_allow_html=True)
 
+        if is_open and cnt > 0 and not micro_tx_df.empty:
             limit_key = f"sp_micro_limit_{selected_month}"
-            cur_limit = int(st.session_state.get(limit_key, 10))
+            cur_limit = int(st.session_state.get(limit_key, 5))
             shown_df = micro_tx_df.iloc[:cur_limit]
             h_dt = "Ngày" if lang == "vi" else "Date"
             h_ds = "Giao dịch" if lang == "vi" else "Transaction"
@@ -1296,24 +1392,28 @@ def _render_micro_spending_compact_card(
             for _, mr in shown_df.iterrows():
                 c_raw = str(mr["category"])
                 c_col = category_color(c_raw)
+                desc_txt = str(mr["description"])
+                cat_txt = cat_label(c_raw, lang)
                 tx_rows_html.append(
                     f"<tr>"
-                    f"<td style='white-space:nowrap;color:{p['muted']};'>{html.escape(format_date(mr['date']))}</td>"
-                    f"<td style='font-weight:500;'><span class='cg-sp-cat-dot' style='background:{c_col};'></span>{html.escape(str(mr['description']))}</td>"
-                    f"<td class='ml-num' style='text-align:right;font-weight:600;white-space:nowrap;'>{html.escape(format_vnd(mr['amount']))}</td>"
+                    f"<td style='width:92px;white-space:nowrap;color:{p['muted']};'>{html.escape(format_date(mr['date']))}</td>"
+                    f"<td style='font-weight:500;' title='{html.escape(desc_txt)} ({html.escape(cat_txt)})'>"
+                    f"<span class='cg-sp-cat-dot' style='background:{c_col};'></span>{html.escape(desc_txt)}</td>"
+                    f"<td class='ml-num' style='width:108px;text-align:right;font-weight:600;white-space:nowrap;'>{html.escape(format_vnd(mr['amount']))}</td>"
                     f"</tr>"
                 )
 
             st.markdown(
-                f"<div class='cg-sp-table-wrap' style='max-height:260px;'><table class='cg-sp-table'>"
-                f"<thead><tr><th>{h_dt}</th><th>{h_ds}</th><th style='text-align:right;'>{h_am}</th></tr></thead>"
+                f"<div class='cg-sp-table-wrap'><table class='cg-sp-table'>"
+                f"<thead><tr><th style='width:92px;'>{h_dt}</th><th>{h_ds}</th><th style='width:108px;text-align:right;'>{h_am}</th></tr></thead>"
                 f"<tbody>{''.join(tx_rows_html)}</tbody></table></div>",
                 unsafe_allow_html=True,
             )
 
             remaining = len(micro_tx_df) - len(shown_df)
-            if remaining > 0 or cur_limit > 10:
-                b_more, b_less = st.columns(2)
+            if remaining > 0 or cur_limit > 5:
+                st.markdown("<div style='height:8px;'></div>", unsafe_allow_html=True)
+                b_more, b_less = st.columns(2, gap="small")
                 with b_more:
                     if remaining > 0 and st.button(
                         t("sp_micro_show_more", lang).format(rem=remaining),
@@ -1323,12 +1423,12 @@ def _render_micro_spending_compact_card(
                         st.session_state[limit_key] = cur_limit + 10
                         st.rerun()
                 with b_less:
-                    if cur_limit > 10 and st.button(
+                    if cur_limit > 5 and st.button(
                         t("sp_micro_collapse_list", lang),
                         key=f"sp_micro_less_{selected_month}",
                         width="stretch",
                     ):
-                        st.session_state[limit_key] = 10
+                        st.session_state[limit_key] = 5
                         st.rerun()
 
 
@@ -1422,7 +1522,7 @@ def _render_fixed_expenses_section(
 
         disp_monthly = format_vnd(recurring_monthly_total, compact=(recurring_monthly_total >= 10_000_000))
         if user:
-            c_tot, c_cta = st.columns([0.95, 1.49], gap="small", vertical_alignment="center")
+            c_tot, c_cta = st.columns([1.45, 1.15], gap="small", vertical_alignment="center")
             with c_tot:
                 st.markdown(
                     f'<div title="{html.escape(format_vnd(recurring_monthly_total))}">'
@@ -1455,6 +1555,14 @@ def _render_fixed_expenses_section(
             )
 
         if recurring_df is None or recurring_df.empty:
+            if not st.session_state.get("sp_show_add_fixed_form", False):
+                _render_empty_box(
+                    t("sp_fixed_empty", lang),
+                    "",
+                    icon_name="calendar",
+                    theme_mode=theme_mode,
+                    compact=True,
+                )
             return
 
         st.markdown("<div style='height:6px;'></div>", unsafe_allow_html=True)
@@ -1487,7 +1595,7 @@ def _render_fixed_expenses_section(
 
             if is_manual and user and pd.notna(fixed_id):
                 fid = int(fixed_id)
-                c_item, c_edit, c_del = st.columns([4.5, 0.65, 0.65], gap="small", vertical_alignment="center")
+                c_item, c_edit, c_del = st.columns([6.0, 0.52, 0.52], gap="small", vertical_alignment="center")
                 with c_item:
                     st.markdown(item_card_html, unsafe_allow_html=True)
                 with c_edit:
@@ -1556,6 +1664,310 @@ def _render_fixed_expenses_section(
                 st.markdown(item_card_html, unsafe_allow_html=True)
 
 
+def _render_fixed_income_inline_form(user: dict, lang: str, key_suffix: str = "hdr") -> None:
+    with st.form(f"add_fixed_income_form_{key_suffix}", clear_on_submit=True):
+        fi_name = st.text_input(
+            t("sp_finc_name_lbl", lang),
+            placeholder=t("sp_finc_name_ph", lang),
+        )
+        ic1, ic2 = st.columns(2)
+        with ic1:
+            fi_amt = st.number_input(
+                t("sp_finc_amt_lbl", lang),
+                min_value=10_000,
+                max_value=10_000_000_000,
+                value=10_000_000,
+                step=500_000,
+            )
+        with ic2:
+            fi_day = st.number_input(
+                t("sp_finc_day_lbl", lang),
+                min_value=1,
+                max_value=31,
+                value=5,
+                step=1,
+            )
+        fi_note = st.text_input(
+            t("sp_finc_note_lbl", lang),
+            placeholder="Chuyển khoản lương cứng..." if lang == "vi" else "Direct payroll deposit...",
+        )
+        b_save, b_cancel = st.columns([1.4, 0.9], gap="small")
+        with b_save:
+            add_btn = st.form_submit_button(
+                t("sp_finc_save_add", lang),
+                icon=":material/add:",
+                type="primary",
+                width="stretch",
+            )
+        with b_cancel:
+            cancel_btn = st.form_submit_button(
+                t("del_cancel_btn", lang),
+                width="stretch",
+            )
+    if cancel_btn:
+        st.session_state["sp_show_add_finc_form"] = False
+        st.rerun()
+    if add_btn:
+        if not fi_name.strip():
+            st.error(t("sp_finc_name_err", lang))
+        else:
+            try:
+                insert_fixed_income(
+                    user_id=int(user["id"]),
+                    name=fi_name.strip(),
+                    amount=float(fi_amt),
+                    pay_day=int(fi_day),
+                    note=fi_note.strip(),
+                )
+                st.session_state["sp_show_add_finc_form"] = False
+                st.toast(f"{t('sp_finc_added_toast', lang)} ({fi_name.strip()})", icon=":material/check_circle:")
+                st.rerun()
+            except ValueError as ve:
+                st.error(str(ve))
+
+
+def _render_fixed_incomes_section(
+    user: dict | None,
+    cf_summary: dict[str, Any],
+    theme_mode: str,
+    lang: str,
+) -> None:
+    """50%-width Fixed Monthly Income card: summary + `+ Thêm khoản thu cố định` + P2 received badges + Edit/Delete."""
+    p = get_palette(theme_mode)
+    inc_items: list[dict[str, Any]] = list(cf_summary.get("items") or [])
+    inc_total = float(cf_summary.get("fixed_income_total") or 0.0)
+    annual_est = float(cf_summary.get("fixed_income_annual") or 0.0)
+    n_items = len(inc_items)
+    annual_str = format_vnd(annual_est, compact=(annual_est > 0))
+    sub_meta = (
+        f"{n_items} {t('sp_items_unit', lang)} • ~{annual_str}/{t('sp_per_yr', lang)}"
+        if n_items > 0
+        else f"~{annual_str} / {t('sp_per_yr', lang)}"
+    )
+
+    with st.container(border=True):
+        st.markdown('<span class="cg-sp-marker cg-sp-compact-card-marker"></span>', unsafe_allow_html=True)
+        render_section_header(
+            t("sp_finc_title", lang),
+            t("sp_finc_sub", lang),
+            icon_name="wallet",
+            theme_mode=theme_mode,
+        )
+
+        disp_monthly = format_vnd(inc_total, compact=(inc_total >= 10_000_000))
+        if user:
+            c_tot, c_cta = st.columns([1.35, 1.15], gap="small", vertical_alignment="center")
+            with c_tot:
+                st.markdown(
+                    f'<div title="{html.escape(format_vnd(inc_total))}">'
+                    f'<div class="cg-sp-big-num" style="color:{p["success"] if inc_total > 0 else p["ink"]};">'
+                    f'{html.escape(disp_monthly)}</div>'
+                    f'<div class="cg-sp-sub-meta" title="{html.escape(sub_meta)}">{html.escape(sub_meta)}</div>'
+                    f'</div>',
+                    unsafe_allow_html=True,
+                )
+            with c_cta:
+                st.markdown('<span class="cg-sp-marker cg-sp-green-pill-marker"></span>', unsafe_allow_html=True)
+                if st.button(
+                    t("sp_finc_add_cta", lang),
+                    key="sp_finc_add_toggle_btn",
+                    width="stretch",
+                ):
+                    st.session_state["sp_show_add_finc_form"] = not bool(
+                        st.session_state.get("sp_show_add_finc_form", False)
+                    )
+                    st.rerun()
+            if st.session_state.get("sp_show_add_finc_form", False):
+                st.markdown("<div style='height:6px;'></div>", unsafe_allow_html=True)
+                _render_fixed_income_inline_form(user, lang, key_suffix="hdr")
+        else:
+            st.markdown(
+                f'<div>'
+                f'<div class="cg-sp-big-num">{html.escape(disp_monthly)}</div>'
+                f'<div class="cg-sp-sub-meta">{html.escape(sub_meta)}</div>'
+                f'</div>',
+                unsafe_allow_html=True,
+            )
+
+        if not inc_items:
+            if not st.session_state.get("sp_show_add_finc_form", False):
+                _render_empty_box(
+                    t("sp_finc_empty", lang),
+                    "",
+                    icon_name="wallet",
+                    theme_mode=theme_mode,
+                    compact=True,
+                )
+            return
+
+        st.markdown("<div style='height:6px;'></div>", unsafe_allow_html=True)
+        per_mo_unit = f"/{t('sp_per_mo', lang)}"
+        next_lbl = "Kỳ tới" if lang == "vi" else "Next"
+
+        for idx, item in enumerate(inc_items):
+            iid = int(item["id"])
+            day_i = int(item["pay_day"])
+            next_due = format_date(item["next_pay_date"])
+            day_lbl = t("sp_finc_day_Badge_tpl", lang).format(d=day_i)
+            note_part = f" · {item['note']}" if item.get("note") else ""
+            sub_txt = f"{day_lbl} ({next_lbl}: {next_due}){note_part}"
+
+            rec_ok = bool(item.get("received_this_period", False))
+            rec_cls = "ml-pill-success" if rec_ok else "ml-pill-neutral"
+            rec_txt = t("sp_finc_recv_yes", lang) if rec_ok else t("sp_finc_recv_no", lang)
+
+            item_card_html = (
+                f'<div class="cg-sp-fixed-item">'
+                f'<div style="min-width:0;flex:1;">'
+                f'<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">'
+                f'<span style="font-weight:600;font-size:0.83rem;color:{p["ink"]};">{html.escape(str(item["name"]))}</span>'
+                f'<span class="ml-pill {rec_cls}" style="font-size:0.66rem;padding:1px 7px;">{html.escape(rec_txt)}</span>'
+                f'</div>'
+                f'<div style="font-size:0.72rem;color:{p["muted"]};margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">'
+                f'<span class="cg-sp-cat-dot" style="background:{p["success"]};margin-right:4px;"></span>{html.escape(sub_txt)}</div>'
+                f'</div>'
+                f'<div class="ml-num" style="font-weight:700;font-size:0.84rem;color:{p["success"]};flex-shrink:0;">'
+                f'+{html.escape(format_vnd(item["amount"], compact=True))}{html.escape(per_mo_unit)}</div>'
+                f'</div>'
+            )
+
+            if user:
+                c_item, c_edit, c_del = st.columns([6.0, 0.52, 0.52], gap="small", vertical_alignment="center")
+                with c_item:
+                    st.markdown(item_card_html, unsafe_allow_html=True)
+                with c_edit:
+                    st.markdown('<span class="cg-sp-marker cg-sp-mini-act-marker"></span>', unsafe_allow_html=True)
+                    with st.popover("", icon=":material/edit:", help=t("sp_finc_edit_help", lang)):
+                        with st.form(f"edit_finc_form_{iid}_{idx}"):
+                            e_name = st.text_input(t("sp_finc_name_lbl", lang), value=str(item["name"]))
+                            ec1, ec2 = st.columns(2)
+                            with ec1:
+                                e_amt = st.number_input(
+                                    t("sp_finc_amt_lbl", lang),
+                                    min_value=10_000,
+                                    max_value=10_000_000_000,
+                                    value=max(int(round(float(item["amount"]))), 10_000),
+                                    step=500_000,
+                                )
+                            with ec2:
+                                e_day = st.number_input(
+                                    t("sp_finc_day_lbl", lang),
+                                    min_value=1,
+                                    max_value=31,
+                                    value=min(max(day_i, 1), 31),
+                                    step=1,
+                                )
+                            e_note = st.text_input(t("sp_finc_note_lbl", lang), value=str(item.get("note") or ""))
+                            save_edit = st.form_submit_button(
+                                t("sp_finc_save_edit", lang),
+                                icon=":material/check:",
+                                type="primary",
+                                width="stretch",
+                            )
+                        if save_edit:
+                            if not e_name.strip():
+                                st.error(t("sp_finc_name_err", lang))
+                            else:
+                                try:
+                                    update_fixed_income(
+                                        income_id=iid,
+                                        user_id=int(user["id"]),
+                                        name=e_name.strip(),
+                                        amount=float(e_amt),
+                                        pay_day=int(e_day),
+                                        note=e_note.strip(),
+                                    )
+                                    st.toast(t("sp_finc_updated_toast", lang), icon=":material/check_circle:")
+                                    st.rerun()
+                                except ValueError as ve:
+                                    st.error(str(ve))
+                with c_del:
+                    st.markdown('<span class="cg-sp-marker cg-sp-mini-act-marker"></span>', unsafe_allow_html=True)
+                    if st.button(
+                        "",
+                        icon=":material/delete:",
+                        help=t("sp_finc_del_help", lang),
+                        key=f"del_finc_{iid}_{idx}",
+                    ):
+                        delete_fixed_income(iid, user_id=int(user["id"]))
+                        st.toast(t("sp_finc_deleted_toast", lang), icon=":material/delete:")
+                        st.rerun()
+            else:
+                st.markdown(item_card_html, unsafe_allow_html=True)
+
+
+def _render_fixed_cashflow_strip(
+    cf_summary: dict[str, Any],
+    theme_mode: str,
+    lang: str,
+) -> None:
+    """Full-width Monthly Fixed Cashflow comparison (`Thu cố định − Chi cố định = Còn lại chi tự do`)."""
+    p = get_palette(theme_mode)
+    inc_tot = float(cf_summary.get("fixed_income_total") or 0.0)
+    exp_tot = float(cf_summary.get("fixed_expense_total") or 0.0)
+    net_cf = float(cf_summary.get("net_fixed_cashflow") or 0.0)
+    ratio_pct = cf_summary.get("expense_to_income_pct")
+    band = str(cf_summary.get("ratio_band") or "none")
+
+    net_col = p["success"] if net_cf >= 0 else p["danger"]
+    if band == "healthy":
+        bar_col = "#10B981"
+        pill_cls = "cg-sp-pill-pos"
+    elif band == "caution":
+        bar_col = "#F59E0B"
+        pill_cls = "cg-sp-pill-warn"
+    elif band == "high":
+        bar_col = "#EF4444"
+        pill_cls = "cg-sp-pill-danger"
+    else:
+        bar_col = p["primary"]
+        pill_cls = "ml-pill-neutral"
+
+    with st.container(border=True):
+        render_section_header(
+            t("sp_cf_strip_title", lang),
+            t("sp_cf_strip_sub", lang),
+            icon_name="trending_up",
+            theme_mode=theme_mode,
+        )
+
+        if ratio_pct is not None:
+            clamped_w = max(2.0, min(float(ratio_pct), 100.0))
+            ratio_html = (
+                f'<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">'
+                f'<span style="font-size:0.80rem;color:{p["ink_secondary"]};font-weight:600;">{html.escape(t("sp_cf_ratio_lbl", lang))}</span>'
+                f'<span class="cg-sp-status-pill {pill_cls}" style="padding:2px 10px;font-size:0.74rem;">{ratio_pct:.1f}%</span>'
+                f'</div>'
+                f'<div class="cg-sp-cf-track"><div class="cg-sp-cf-fill" style="width:{clamped_w:.1f}%;background:{bar_col};"></div></div>'
+            )
+        else:
+            ratio_html = (
+                f'<div style="font-size:0.79rem;color:{p["muted"]};padding-top:2px;">'
+                f'{html.escape(t("sp_cf_no_inc_hint", lang))}</div>'
+            )
+
+        st.markdown(
+            f"""
+            <div class="cg-sp-cf-grid">
+                <div class="cg-sp-cf-metric">
+                    <div class="cg-sp-cf-lbl">{html.escape(t('sp_cf_in_lbl', lang))}</div>
+                    <div class="cg-sp-cf-val" style="color:{p['success']};">+{html.escape(format_vnd(inc_tot))}</div>
+                </div>
+                <div class="cg-sp-cf-metric">
+                    <div class="cg-sp-cf-lbl">{html.escape(t('sp_cf_out_lbl', lang))}</div>
+                    <div class="cg-sp-cf-val" style="color:{p['warning']};">−{html.escape(format_vnd(exp_tot))}</div>
+                </div>
+                <div class="cg-sp-cf-metric">
+                    <div class="cg-sp-cf-lbl">{html.escape(t('sp_cf_net_lbl', lang))}</div>
+                    <div class="cg-sp-cf-val" style="color:{net_col};">{html.escape(format_vnd(net_cf, show_sign=True))}</div>
+                </div>
+            </div>
+            {ratio_html}
+            """,
+            unsafe_allow_html=True,
+        )
+
+
 # ---------------------------------------------------------------------------
 # Main Page Entrypoint (`pages/spending.py:render`)
 # ---------------------------------------------------------------------------
@@ -1586,9 +1998,17 @@ def render(
     )
 
     fixed_expenses = load_fixed_expenses(user["id"]) if user else []
+    fixed_incomes = load_fixed_incomes(user["id"]) if user else []
     spending = analyze_spending(df, selected_month, fixed_expenses=fixed_expenses)
+    cur_period_df = filter_by_month(df, selected_month) if (df is not None and not df.empty) else pd.DataFrame()
+    cf_summary = compute_fixed_cashflow_summary(
+        fixed_incomes=fixed_incomes,
+        recurring_monthly_expense=float(spending["recurring_monthly_total"]),
+        period_df=cur_period_df,
+        selected_month=selected_month,
+    )
 
-    # Empty state when user has zero transactions overall
+    # Empty state when user has zero transactions overall (still allows managing Fixed Income & Fixed Expenses!)
     if df is None or df.empty:
         with st.container(border=True):
             _render_empty_box(
@@ -1610,13 +2030,19 @@ def render(
                     open_quick_capture_modal("quick")
                     st.rerun()
         st.markdown("<div style='height:14px;'></div>", unsafe_allow_html=True)
-        _render_fixed_expenses_section(
-            user,
-            spending["recurring"],
-            float(spending["recurring_monthly_total"]),
-            theme_mode,
-            lang,
-        )
+        _render_fixed_cashflow_strip(cf_summary=cf_summary, theme_mode=theme_mode, lang=lang)
+        st.markdown("<div style='height:14px;'></div>", unsafe_allow_html=True)
+        e_inc_col, e_exp_col = st.columns([1.0, 1.0], gap="medium")
+        with e_inc_col:
+            _render_fixed_incomes_section(user=user, cf_summary=cf_summary, theme_mode=theme_mode, lang=lang)
+        with e_exp_col:
+            _render_fixed_expenses_section(
+                user=user,
+                recurring_df=spending["recurring"],
+                recurring_monthly_total=float(spending["recurring_monthly_total"]),
+                theme_mode=theme_mode,
+                lang=lang,
+            )
         return
 
     breakdown: pd.DataFrame = spending["category_breakdown"]
@@ -1626,55 +2052,69 @@ def render(
     micro = spending.get("micro_spending", {"count": 0, "total": 0.0, "share_pct": 0.0, "top_habits": pd.DataFrame()})
     spikes = spending["spikes"]
 
-    # 2. Four Overview KPI Cards (100% preserved formulas)
-    k1, k2, k3, k4 = st.columns(4)
-    with k1:
-        render_kpi_card(
-            label=t("kpi_expense", lang),
-            value=format_vnd(spending["total_expense"]),
-            icon_name="credit_card",
-            icon_color=p["danger"],
-            icon_bg=p["danger_soft"],
-            pill_text=f"{len(active_bd)} {t('sp_cat_count_unit', lang)}",
-            pill_variant="neutral",
-            sparkline="down",
-        )
-    with k2:
-        top_cat_val = cat_label(spending["top_category"], lang) if not active_bd.empty else "—"
-        render_kpi_card(
-            label=t("kpi_top_cat", lang),
-            value=top_cat_val,
-            icon_name="bookmark",
-            icon_color=p["primary"],
-            icon_bg=p["primary_soft"],
-            pill_text=f"{spending['top_category_share']:.1f}%",
-            pill_variant="primary",
-            footer_note=format_vnd(spending["top_category_amount"], compact=True) if not active_bd.empty else "—",
-        )
-    with k3:
-        anom_cnt = len(anomalies_df)
-        render_kpi_card(
-            label=t("kpi_anomalies", lang),
-            value=f"{anom_cnt} {t('tx_short', lang)}",
-            icon_name="alert_triangle",
-            icon_color=p["danger"] if anom_cnt > 0 else p["success"],
-            icon_bg=p["danger_soft"] if anom_cnt > 0 else p["success_soft"],
-            pill_text=t("sp_review_pill", lang) if anom_cnt > 0 else t("sp_stable_pill", lang),
-            pill_variant="danger" if anom_cnt > 0 else "success",
-            footer_note=format_vnd(anomalies_df["amount"].sum(), compact=True) if anom_cnt > 0 else "—",
-        )
-    with k4:
-        yr_est = float(spending["recurring_monthly_total"]) * 12.0
-        render_kpi_card(
-            label=t("kpi_recurring", lang),
-            value=format_vnd(spending["recurring_monthly_total"]),
-            icon_name="repeat",
-            icon_color=p["warning"],
-            icon_bg=p["warning_soft"],
-            pill_text=f"{len(recurring_df)} {t('sp_items_unit', lang)}",
-            pill_variant="warning",
-            footer_note=f"~{format_vnd(yr_est, compact=(yr_est > 0))} / {t('sp_per_yr', lang)}",
-        )
+    # 2. Five Overview KPI Cards (4 original formulas 100% preserved + 5th Fixed Monthly Income KPI)
+    with st.container():
+        st.markdown('<span class="cg-sp-marker cg-sp-kpi-row-marker"></span>', unsafe_allow_html=True)
+        k1, k2, k3, k4, k5 = st.columns(5, gap="small")
+        with k1:
+            render_kpi_card(
+                label=t("kpi_expense", lang),
+                value=format_vnd(spending["total_expense"]),
+                icon_name="credit_card",
+                icon_color=p["danger"],
+                icon_bg=p["danger_soft"],
+                pill_text=f"{len(active_bd)} {t('sp_cat_count_unit', lang)}",
+                pill_variant="neutral",
+                sparkline="down",
+            )
+        with k2:
+            top_cat_val = cat_label(spending["top_category"], lang) if not active_bd.empty else "—"
+            render_kpi_card(
+                label=t("kpi_top_cat", lang),
+                value=top_cat_val,
+                icon_name="bookmark",
+                icon_color=p["primary"],
+                icon_bg=p["primary_soft"],
+                pill_text=f"{spending['top_category_share']:.1f}%",
+                pill_variant="primary",
+                footer_note=format_vnd(spending["top_category_amount"], compact=True) if not active_bd.empty else "—",
+            )
+        with k3:
+            anom_cnt = len(anomalies_df)
+            render_kpi_card(
+                label=t("kpi_anomalies", lang),
+                value=f"{anom_cnt} {t('tx_short', lang)}",
+                icon_name="alert_triangle",
+                icon_color=p["danger"] if anom_cnt > 0 else p["success"],
+                icon_bg=p["danger_soft"] if anom_cnt > 0 else p["success_soft"],
+                pill_text=t("sp_review_pill", lang) if anom_cnt > 0 else t("sp_stable_pill", lang),
+                pill_variant="danger" if anom_cnt > 0 else "success",
+                footer_note=format_vnd(anomalies_df["amount"].sum(), compact=True) if anom_cnt > 0 else "—",
+            )
+        with k4:
+            yr_est = float(spending["recurring_monthly_total"]) * 12.0
+            render_kpi_card(
+                label=t("kpi_recurring", lang),
+                value=format_vnd(spending["recurring_monthly_total"]),
+                icon_name="repeat",
+                icon_color=p["warning"],
+                icon_bg=p["warning_soft"],
+                pill_text=f"{len(recurring_df)} {t('sp_items_unit', lang)}",
+                pill_variant="warning",
+                footer_note=f"~{format_vnd(yr_est, compact=(yr_est > 0))} / {t('sp_per_yr', lang)}",
+            )
+        with k5:
+            yr_inc = float(cf_summary["fixed_income_annual"])
+            render_kpi_card(
+                label=t("kpi_fixed_income", lang),
+                value=format_vnd(cf_summary["fixed_income_total"]),
+                icon_name="wallet",
+                icon_color=p["success"],
+                icon_bg=p["success_soft"],
+                pill_text=f"{cf_summary['count']} {t('sp_items_unit', lang)}",
+                pill_variant="success",
+                footer_note=f"~{format_vnd(yr_inc, compact=(yr_inc > 0))} / {t('sp_per_yr', lang)}",
+            )
 
     # 3. Spending Status Banner (Left solid circle + 2 lines | Right `✓ Tích cực` / `⚠ Cần chú ý` pill)
     _render_spending_status_banner(spikes, theme_mode=theme_mode, lang=lang)
@@ -1699,20 +2139,22 @@ def render(
 
     st.markdown("<div style='height:16px;'></div>", unsafe_allow_html=True)
 
-    # 5. Bottom 3-Card Single Horizontal Row (`[2.1, 1.0, 1.0]` matching target mockup)
-    cur_period_df = filter_by_month(df, selected_month)
+    # 5. Row 4 (Full-Width): Detected Anomalies
     cur_exp_df = cur_period_df.loc[cur_period_df["type"] == "expense"].copy() if not cur_period_df.empty else pd.DataFrame()
     micro_tx_df = extract_micro_transactions(df, selected_month)
 
-    b_anom, b_micro, b_fixed = st.columns([2.12, 0.92, 1.24], gap="medium")
-    with b_anom:
-        _render_anomalies_blush_card(
-            anomalies_df=anomalies_df,
-            cur_exp_df=cur_exp_df,
-            user=user,
-            theme_mode=theme_mode,
-            lang=lang,
-        )
+    _render_anomalies_blush_card(
+        anomalies_df=anomalies_df,
+        cur_exp_df=cur_exp_df,
+        user=user,
+        theme_mode=theme_mode,
+        lang=lang,
+    )
+
+    st.markdown("<div style='height:14px;'></div>", unsafe_allow_html=True)
+
+    # 6. Row 5 (Balanced 50% / 50%): Frequent Small Expenses | Fixed Monthly Income
+    b_micro, b_finc = st.columns([1.0, 1.0], gap="medium")
     with b_micro:
         _render_micro_spending_compact_card(
             micro=micro,
@@ -1721,14 +2163,30 @@ def render(
             theme_mode=theme_mode,
             lang=lang,
         )
-    with b_fixed:
-        _render_fixed_expenses_section(
+    with b_finc:
+        _render_fixed_incomes_section(
             user=user,
-            recurring_df=recurring_df,
-            recurring_monthly_total=float(spending["recurring_monthly_total"]),
+            cf_summary=cf_summary,
             theme_mode=theme_mode,
             lang=lang,
         )
+
+    st.markdown("<div style='height:14px;'></div>", unsafe_allow_html=True)
+
+    # 7. Row 6 (Full-Width): Monthly Fixed Cashflow Summary + Fixed Monthly Expenses & Subscriptions
+    _render_fixed_cashflow_strip(
+        cf_summary=cf_summary,
+        theme_mode=theme_mode,
+        lang=lang,
+    )
+    st.markdown("<div style='height:12px;'></div>", unsafe_allow_html=True)
+    _render_fixed_expenses_section(
+        user=user,
+        recurring_df=recurring_df,
+        recurring_monthly_total=float(spending["recurring_monthly_total"]),
+        theme_mode=theme_mode,
+        lang=lang,
+    )
 
     if is_dev_mode():
         st.markdown("<div style='height:12px;'></div>", unsafe_allow_html=True)

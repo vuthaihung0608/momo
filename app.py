@@ -20,14 +20,22 @@ from pages import overview as page_overview
 from pages import settings as page_settings
 from pages import spending as page_spending
 from src.data_processing import get_user_ai_config
+from ui.browser_bridge import (
+    queue_session_cookie_clear,
+    read_session_cookie,
+    render_browser_bridge,
+)
 from ui.components import render_floating_help_chat
-from ui.i18n import cat_label
+from ui.i18n import cat_label, t
 from ui.icons import get_favicon_path
 from ui.layout import (
+    _reset_session_for_user,
+    _sign_out_user,
     is_any_dialog_open,
     open_profile_dialog,
     render_bank_sync_preview_modal,
     render_google_signin_screen,
+    render_logout_confirm_dialog,
     render_onboarding_screen,
     render_quick_capture_dialog,
     render_sidebar_navigation,
@@ -35,17 +43,16 @@ from ui.layout import (
 )
 from ui.service_adapter import (
     can_view_bill_for_row,
-    create_user_session,
     ensure_email_watcher_running,
     ensure_webhook_server_running,
     exchange_google_oauth_code,
     get_available_months,
     get_transactions_since_id,
     get_user_by_id,
-    get_user_by_session_token,
     get_user_sync_signature,
     load_transactions_from_db,
     sign_in_with_google_profile,
+    validate_session_token,
 )
 from ui.theme import format_vnd, inject_global_css
 
@@ -69,12 +76,24 @@ def _init_state() -> None:
     if "force_reload_db" not in st.session_state:
         st.session_state["force_reload_db"] = True
     if "current_user" not in st.session_state:
-        sid = st.query_params.get("sid")
-        sid_str = sid[0] if isinstance(sid, list) else str(sid or "")
-        restored = get_user_by_session_token(sid_str) if sid_str else None
-        st.session_state["current_user"] = restored
-        if restored is not None:
-            st.session_state["monthly_budget"] = int(restored["monthly_budget"])
+        sid_str = read_session_cookie()
+        if sid_str:
+            restored, st_code = validate_session_token(sid_str)
+            if st_code == "ok" and restored is not None:
+                st.session_state["current_user"] = restored
+                st.session_state["active_session_token"] = sid_str
+                st.session_state["monthly_budget"] = int(restored["monthly_budget"])
+                st.query_params.pop("sid", None)
+            else:
+                st.session_state["current_user"] = None
+                queue_session_cookie_clear()
+                if st_code in ("expired", "revoked"):
+                    st.session_state["auth_notice_msg"] = t(
+                        "auth_session_expired_msg",
+                        str(st.session_state.get("lang", "vi")),
+                    )
+        else:
+            st.session_state["current_user"] = None
 
 
 def _handle_google_oauth_callback() -> None:
@@ -97,12 +116,11 @@ def _handle_google_oauth_callback() -> None:
     if u_err or user is None:
         st.session_state["oauth_error_msg"] = u_err or "Không thể khởi tạo tài khoản."
         return
-    st.session_state["current_user"] = user
-    st.session_state["monthly_budget"] = int(user["monthly_budget"])
-    st.session_state["force_reload_db"] = True
-    st.session_state["selected_month"] = None
-    st.session_state.pop("db_sync_sig", None)
-    st.query_params["sid"] = create_user_session(user["id"])
+    _reset_session_for_user(
+        user,
+        str(st.session_state.get("lang", "vi")),
+        remember_me=True,
+    )
 
 
 @st.fragment(run_every=timedelta(seconds=4))
@@ -145,6 +163,15 @@ lang: str = st.session_state["lang"]
 
 user: dict | None = st.session_state.get("current_user")
 if user is not None:
+    active_tok = str(st.session_state.get("active_session_token") or "").strip()
+    if active_tok:
+        _, tok_status = validate_session_token(active_tok)
+        if tok_status != "ok":
+            _sign_out_user(all_devices=False, keep_recent=True)
+            st.session_state["auth_notice_msg"] = t("auth_session_expired_msg", lang)
+            user = None
+
+if user is not None:
     fresh_user = get_user_by_id(user["id"])
     if fresh_user is not None:
         user = fresh_user
@@ -158,6 +185,7 @@ if user is not None:
 
 show_sidebar = bool(user is not None and user.get("onboarding_completed", False))
 inject_global_css(theme_mode, show_sidebar=show_sidebar)
+render_browser_bridge()
 
 if st.session_state.get("oauth_error_msg"):
     st.error(st.session_state.pop("oauth_error_msg"))
@@ -289,6 +317,8 @@ elif st.session_state.get("show_quick_capture_modal"):
     )
 elif st.session_state.get("show_profile_modal"):
     open_profile_dialog(user=user, lang=lang)
+elif st.session_state.get("show_logout_confirm_modal"):
+    render_logout_confirm_dialog(user=user, theme_mode=theme_mode, lang=lang)
 elif st.session_state.get("active_bill_modal_tx") is not None and "id" in df.columns:
     bill_tid = int(st.session_state["active_bill_modal_tx"])
     match_df = df.loc[df["id"] == bill_tid]

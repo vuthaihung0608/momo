@@ -1,0 +1,34 @@
+# Version control & IDE
+.git
+.gitignore
+.gitattributes
+.vscode
+.idea
+
+# Python caches & virtual environments
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.venv/
+venv/
+env/
+
+# Local secrets & environment files (inject at runtime via --env-file or AWS env vars)
+.env
+.env.*
+
+# Dev docs, design artifacts & tests (not needed in production container)
+tests/
+docs/
+design-system/
+graphify-out/
+scripts/
+README.md
+*.log
+
+# Exclude local runtime SQLite DB, encryption keys & user uploads from image
+# Keep only seed CSV for clean first-run initialization
+data/*
+!data/sample_transactions.csv
