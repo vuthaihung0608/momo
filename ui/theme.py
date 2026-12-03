@@ -174,9 +174,15 @@ def _hex_to_rgba(hex_col: str, alpha: float) -> str:
     return hex_col
 
 
-def apply_vnd_axis(fig: go.Figure, values: list[float] | pd.Series, axis: str = "y", include_zero: bool = True) -> go.Figure:
-    """Apply Vietnamese `format_vnd_short` tickvals + ticktext with full `automargin` so units (`đ/k/tr`) never clip."""
-    tick_vals, tick_text = compute_vnd_ticks(list(values), include_zero=include_zero)
+def apply_vnd_axis(
+    fig: go.Figure,
+    values: list[float] | pd.Series,
+    axis: str = "y",
+    include_zero: bool = True,
+    lang: str = "vi",
+) -> go.Figure:
+    """Apply localized `format_vnd_short` tickvals + ticktext with full `automargin` so units (`đ/k/tr/M`) never clip."""
+    tick_vals, tick_text = compute_vnd_ticks(list(values), include_zero=include_zero, lang=lang)
     if axis == "x":
         fig.update_xaxes(tickmode="array", tickvals=tick_vals, ticktext=tick_text, automargin=True)
     else:
@@ -264,17 +270,17 @@ def build_clean_donut_figure(
         pulls = [0.0 for _ in raw_cats]
 
     shares = sorted_bd["share_pct"].tolist()
-    clean_text = [f"{pct:.1f}%" if pct >= 7.0 else "" for pct in shares]
+    clean_text = [f"{pct:.1f}%" if pct >= 9.0 else "" for pct in shares]
 
     custom_rows = [
         [c_raw, format_vnd(v), f"{pct:.1f}%", c_name]
         for c_raw, v, pct, c_name in zip(raw_cats, sorted_bd["amount"], shares, clean_names)
     ]
-    center_val = format_vnd(total_expense, compact=True)
+    center_val = format_vnd(total_expense, compact=True, lang=lang)
     center_lbl = t("total_spend_lbl", lang)
     if selected_category and selected_category in raw_cats:
         sel_idx = raw_cats.index(selected_category)
-        center_val = format_vnd(float(sorted_bd.iloc[sel_idx]["amount"]), compact=True)
+        center_val = format_vnd(float(sorted_bd.iloc[sel_idx]["amount"]), compact=True, lang=lang)
         center_lbl = clean_names[sel_idx]
 
     fig = go.Figure(
@@ -282,11 +288,11 @@ def build_clean_donut_figure(
             labels=legend_labels,
             values=sorted_bd["amount"],
             customdata=custom_rows,
-            hole=0.72,
+            hole=0.68,
             pull=pulls,
             sort=True,
             direction="clockwise",
-            domain=dict(x=[0.0, 0.50], y=[0.04, 0.96]),
+            domain=dict(x=[0.02, 0.49], y=[0.08, 0.92]),
             marker=dict(colors=colors, line=dict(color=p["donut_ring_border"], width=2.5)),
             text=clean_text,
             textinfo="text",
@@ -301,7 +307,7 @@ def build_clean_donut_figure(
             f"<b style='font-size:13.5px;color:{p['ink']};'>{center_val}</b>"
             f"<br><span style='font-size:9.5px;color:{p['muted']};'>{center_lbl}</span>"
         ),
-        x=0.25,
+        x=0.255,
         y=0.50,
         xref="paper",
         yref="paper",
@@ -310,7 +316,7 @@ def build_clean_donut_figure(
     )
     apply_plotly_theme(fig, height=height, show_legend=True, theme_mode=theme_mode)
     fig.update_layout(
-        margin=dict(l=4, r=4, t=8, b=8),
+        margin=dict(l=8, r=8, t=18, b=16),
         legend=dict(
             orientation="v",
             yanchor="middle",
@@ -441,9 +447,9 @@ def inject_global_css(theme_mode: str = "light", show_sidebar: bool = True) -> N
         div[data-testid="stMainBlockContainer"],
         .block-container {{
             padding-top: 0 !important;
-            padding-left: 1.4rem !important;
-            padding-right: 1.4rem !important;
-            padding-bottom: 4.5rem !important;
+            padding-left: 1.35rem !important;
+            padding-right: 4.15rem !important;
+            padding-bottom: 5.5rem !important;
             max-width: 100% !important;
             width: 100% !important;
             box-sizing: border-box !important;
@@ -455,23 +461,26 @@ def inject_global_css(theme_mode: str = "light", show_sidebar: bool = True) -> N
         section[data-testid="stSidebar"] {{
             background: {p['sidebar_bg']} !important;
             border-right: {sb_border} !important;
-            min-width: 252px !important;
-            max-width: 266px !important;
-            width: 258px !important;
+            min-width: 248px !important;
+            max-width: 262px !important;
+            width: 254px !important;
         }}
         section[data-testid="stSidebar"] > div:first-child {{
             background: transparent !important;
-            padding-top: 0.9rem !important;
-            padding-left: 0.85rem !important;
-            padding-right: 0.85rem !important;
-            padding-bottom: 1rem !important;
+            padding-top: 0.45rem !important;
+            padding-left: 0.78rem !important;
+            padding-right: 0.78rem !important;
+            padding-bottom: 0.6rem !important;
         }}
         section[data-testid="stSidebar"] div[data-testid="stSidebarUserContent"] {{
             padding-top: 0 !important;
         }}
+        section[data-testid="stSidebar"] div[data-testid="stSidebarUserContent"] div[data-testid="stVerticalBlock"] {{
+            gap: 0.30rem !important;
+        }}
         section[data-testid="stSidebar"] hr {{
             border-color: rgba(255, 255, 255, 0.16) !important;
-            margin: 10px 0 !important;
+            margin: 4px 0 !important;
         }}
         /* Sidebar Brand Header (Vertical Centered Mascot Hero + Bold Wordmark) */
         .ml-sb-brand {{
@@ -480,17 +489,17 @@ def inject_global_css(theme_mode: str = "light", show_sidebar: bool = True) -> N
             align-items: center;
             justify-content: center;
             text-align: center;
-            gap: 4px;
-            padding: 2px 6px 14px 6px;
+            gap: 2px;
+            padding: 0 4px 6px 4px;
             border-bottom: 1px solid rgba(255, 255, 255, 0.16);
-            margin-bottom: 12px;
+            margin-bottom: 4px;
         }}
         .ml-sb-brand-title {{
-            font-size: 1.48rem;
+            font-size: 1.24rem;
             font-weight: 800;
             color: #FFFFFF !important;
             letter-spacing: -0.025em;
-            line-height: 1.15;
+            line-height: 1.12;
             display: flex;
             align-items: center;
             justify-content: center;
@@ -520,12 +529,13 @@ def inject_global_css(theme_mode: str = "light", show_sidebar: bool = True) -> N
             background: transparent !important;
             color: {sb_inactive_txt} !important;
             border: 1px solid transparent !important;
-            border-radius: 11px !important;
+            border-radius: 10px !important;
             justify-content: flex-start !important;
             text-align: left !important;
-            padding: 0.52rem 0.78rem !important;
+            padding: 0.36rem 0.72rem !important;
+            min-height: 34px !important;
             font-weight: 500 !important;
-            font-size: 0.88rem !important;
+            font-size: 0.85rem !important;
             transition: background-color 180ms ease, transform 180ms ease !important;
         }}
         section[data-testid="stSidebar"] button[data-testid="stBaseButton-tertiary"] *,
@@ -542,13 +552,14 @@ def inject_global_css(theme_mode: str = "light", show_sidebar: bool = True) -> N
             background: {sb_active_bg} !important;
             color: {sb_active_txt} !important;
             border: {sb_active_border} !important;
-            border-radius: 11px !important;
+            border-radius: 10px !important;
             box-shadow: {sb_active_shadow} !important;
             justify-content: flex-start !important;
             text-align: left !important;
-            padding: 0.54rem 0.82rem !important;
+            padding: 0.38rem 0.76rem !important;
+            min-height: 35px !important;
             font-weight: 700 !important;
-            font-size: 0.88rem !important;
+            font-size: 0.85rem !important;
             transition: all 200ms cubic-bezier(0.16, 1, 0.3, 1) !important;
         }}
         section[data-testid="stSidebar"] button[data-testid="stBaseButton-primary"] *,
@@ -565,8 +576,8 @@ def inject_global_css(theme_mode: str = "light", show_sidebar: bool = True) -> N
             border: 1px solid rgba(255, 255, 255, 0.24) !important;
             border-radius: 9px !important;
             font-size: 0.74rem !important;
-            padding: 0.28rem 0.32rem !important;
-            min-height: 34px !important;
+            padding: 0.20rem 0.30rem !important;
+            min-height: 31px !important;
             white-space: nowrap !important;
         }}
         section[data-testid="stSidebar"] button[data-testid="stBaseButton-secondary"] *,
@@ -585,9 +596,9 @@ def inject_global_css(theme_mode: str = "light", show_sidebar: bool = True) -> N
             color: #FFFFFF !important;
             border: 1px solid rgba(255, 255, 255, 0.24) !important;
             border-radius: 9px !important;
-            font-size: 0.76rem !important;
-            padding: 0.30rem 0.55rem !important;
-            min-height: 34px !important;
+            font-size: 0.75rem !important;
+            padding: 0.22rem 0.50rem !important;
+            min-height: 31px !important;
             width: 100% !important;
         }}
         section[data-testid="stSidebar"] div[data-testid="stPopover"] button *,
@@ -599,20 +610,24 @@ def inject_global_css(theme_mode: str = "light", show_sidebar: bool = True) -> N
         }}
         section[data-testid="stSidebar"] div[data-testid="stWidgetLabel"] p {{
             color: rgba(255, 255, 255, 0.88) !important;
-            font-size: 0.75rem !important;
+            font-size: 0.73rem !important;
         }}
 
         /* Sidebar Bottom User Card */
+        section[data-testid="stSidebar"] div[data-testid="stElementContainer"]:has(.ml-sb-user-card),
+        section[data-testid="stSidebar"] div[data-testid="stMarkdownContainer"]:has(.ml-sb-user-card) {{
+            margin-bottom: 0 !important;
+        }}
         .ml-sb-user-card {{
             background: {sb_card_bg};
             border: {sb_card_border};
-            border-radius: 12px;
-            padding: 10px 11px;
-            margin-top: 12px;
-            margin-bottom: 6px;
+            border-radius: 11px;
+            padding: 6px 9px;
+            margin-top: 2px;
+            margin-bottom: 12px !important;
             display: flex;
             align-items: center;
-            gap: 10px;
+            gap: 8px;
         }}
         .ml-sb-user-name {{
             font-size: 0.85rem;
@@ -638,14 +653,15 @@ def inject_global_css(theme_mode: str = "light", show_sidebar: bool = True) -> N
         div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .ml-topbar-marker),
         div[data-testid="stVerticalBlock"]:has(> div.element-container .ml-topbar-marker) {{
             background: {p['topbar_bg']};
-            margin-left: -1.4rem !important;
-            margin-right: -1.4rem !important;
-            width: calc(100% + 2.8rem) !important;
+            margin-left: -1.35rem !important;
+            margin-right: -4.15rem !important;
+            width: calc(100% + 5.5rem) !important;
             max-width: none !important;
             box-sizing: border-box !important;
-            padding: 10px 22px 10px 22px;
+            padding: 10px 24px 10px 22px;
             border-bottom: 1px solid var(--ml-border);
             margin-bottom: 16px;
+            height: auto !important;
         }}
         div[data-testid="stLayoutWrapper"]:has(.ml-topbar-marker) {{
             max-width: none !important;
@@ -680,9 +696,10 @@ def inject_global_css(theme_mode: str = "light", show_sidebar: bool = True) -> N
         div[data-testid="stColumn"]:has(.ml-sync-warn-marker) button {{
             border-radius: 999px !important;
             min-height: 34px !important;
-            padding: 0.22rem 0.78rem !important;
+            padding: 0.22rem 0.68rem !important;
             font-size: 0.76rem !important;
             font-weight: 600 !important;
+            white-space: nowrap !important;
             background: {p['warning_soft']} !important;
             color: {p['warning_dark'] if not is_dark else p['warning']} !important;
             border: 1px solid {p['warning_border']} !important;
@@ -692,6 +709,7 @@ def inject_global_css(theme_mode: str = "light", show_sidebar: bool = True) -> N
             color: {p['warning_dark'] if not is_dark else p['warning']} !important;
             font-size: 0.76rem !important;
             font-weight: 600 !important;
+            white-space: nowrap !important;
         }}
         div[data-testid="stColumn"]:has(.ml-sync-warn-marker) button p::before {{
             content: "";
@@ -706,9 +724,10 @@ def inject_global_css(theme_mode: str = "light", show_sidebar: bool = True) -> N
         div[data-testid="stColumn"]:has(.ml-sync-neutral-marker) button {{
             border-radius: 999px !important;
             min-height: 34px !important;
-            padding: 0.22rem 0.78rem !important;
+            padding: 0.22rem 0.68rem !important;
             font-size: 0.76rem !important;
             font-weight: 600 !important;
+            white-space: nowrap !important;
             background: var(--ml-surface-alt) !important;
             color: var(--ml-ink-sec) !important;
             border: 1px solid var(--ml-border-strong) !important;
@@ -718,6 +737,7 @@ def inject_global_css(theme_mode: str = "light", show_sidebar: bool = True) -> N
             color: var(--ml-ink-sec) !important;
             font-size: 0.76rem !important;
             font-weight: 600 !important;
+            white-space: nowrap !important;
         }}
         div[data-testid="stElementContainer"]:has(.ml-refresh-btn-marker),
         div[data-testid="stElementContainer"]:has(.ml-sync-warn-marker),
@@ -730,9 +750,18 @@ def inject_global_css(theme_mode: str = "light", show_sidebar: bool = True) -> N
         div[data-testid="stColumn"]:has(.ml-quick-cta-marker) button {{
             border-radius: 999px !important;
             min-height: 38px !important;
-            padding: 0.34rem 1.1rem !important;
+            min-width: max-content !important;
+            padding: 0.30rem 0.90rem !important;
+            font-size: 0.84rem !important;
             font-weight: 700 !important;
+            white-space: nowrap !important;
+            overflow: visible !important;
             box-shadow: 0 4px 12px rgba(194, 24, 91, 0.24) !important;
+        }}
+        div[data-testid="stColumn"]:has(.ml-quick-cta-marker) button * {{
+            white-space: nowrap !important;
+            overflow: visible !important;
+            text-overflow: clip !important;
         }}
 
         /* ==============================================================
@@ -965,8 +994,15 @@ def inject_global_css(theme_mode: str = "light", show_sidebar: bool = True) -> N
             font-weight: 600 !important;
         }}
 
-        /* Toast Notifications (`stToast` — Fix White-on-White in Dark Mode!) */
+        /* Toast Notifications (`stToast` — Offset below Topbar & Fix White-on-White in Dark Mode!) */
+        div[data-testid="stToastContainer"],
+        .stToastContainer {{
+            top: 5.6rem !important;
+            right: 1.1rem !important;
+            pointer-events: none !important;
+        }}
         div[data-testid="stToast"] {{
+            pointer-events: auto !important;
             background-color: var(--ml-surface) !important;
             color: var(--ml-ink) !important;
             border: 1px solid var(--ml-primary-border) !important;
@@ -999,17 +1035,65 @@ def inject_global_css(theme_mode: str = "light", show_sidebar: bool = True) -> N
             color: var(--ml-primary) !important;
         }}
 
-        /* Tooltips */
-        .stTooltipContent,
+        /* Tooltips (`div[role="tooltip"]` is only the FloatingUI anchor wrapper; `.stTooltipContent` is the card) */
         div[role="tooltip"] {{
+            background: transparent !important;
+            border: none !important;
+            box-shadow: none !important;
+            padding: 0 !important;
+        }}
+        [data-testid="stTooltipContent"],
+        [data-testid="stTooltipErrorContent"],
+        .stTooltipContent {{
             background-color: var(--ml-surface) !important;
             color: var(--ml-ink) !important;
             border: 1px solid var(--ml-border-strong) !important;
             border-radius: 9px !important;
-            box-shadow: 0 10px 24px -6px rgba(0, 0, 0, {0.62 if is_dark else 0.16}) !important;
+            padding: 6px 11px !important;
+            box-shadow: 0 10px 24px -6px rgba(0, 0, 0, {0.62 if is_dark else 0.18}) !important;
         }}
+        [data-testid="stTooltipContent"] *,
+        [data-testid="stTooltipContent"] div[data-testid="stMarkdownContainer"] p,
+        [data-testid="stTooltipContent"] p,
+        [data-testid="stTooltipContent"] span,
+        [data-testid="stTooltipErrorContent"] *,
         .stTooltipContent * {{
             color: var(--ml-ink) !important;
+            -webkit-text-fill-color: var(--ml-ink) !important;
+            background: transparent !important;
+        }}
+
+        /* Streamlit 1.67 React Aria Checkbox & Switch/Toggle (`Checkbox.CaT4asBe.js`) */
+        div[data-testid="stCheckbox"]:not(:has(input[role="switch"])) label > div:first-of-type {{
+            background-color: var(--ml-input-bg) !important;
+            border: 1.5px solid {'#7E6B9C' if is_dark else '#64748B'} !important;
+            border-radius: 5px !important;
+            transition: background-color 140ms ease, border-color 140ms ease !important;
+        }}
+        div[data-testid="stCheckbox"]:not(:has(input[role="switch"])) label[data-selected="true"] > div:first-of-type,
+        div[data-testid="stCheckbox"]:not(:has(input[role="switch"])) label:has(input:checked) > div:first-of-type {{
+            background-color: #C2185B !important;
+            border-color: #C2185B !important;
+        }}
+        div[data-testid="stCheckbox"]:not(:has(input[role="switch"])) label > div:first-of-type svg,
+        div[data-testid="stCheckbox"]:not(:has(input[role="switch"])) label > div:first-of-type polyline {{
+            stroke: #FFFFFF !important;
+            color: #FFFFFF !important;
+            fill: none !important;
+        }}
+        div[data-testid="stCheckbox"]:has(input[role="switch"]) label > div:first-of-type {{
+            background-color: {'#36294E' if is_dark else '#CBD5E1'} !important;
+            border: 1px solid {'#6B5394' if is_dark else '#94A3B8'} !important;
+            transition: background-color 150ms ease, border-color 150ms ease !important;
+        }}
+        div[data-testid="stCheckbox"]:has(input[role="switch"]) label[data-selected="true"] > div:first-of-type,
+        div[data-testid="stCheckbox"]:has(input[role="switch"]) label:has(input:checked) > div:first-of-type {{
+            background-color: #C2185B !important;
+            border-color: #AD1457 !important;
+        }}
+        div[data-testid="stCheckbox"]:has(input[role="switch"]) label > div:first-of-type > div {{
+            background-color: #FFFFFF !important;
+            box-shadow: 0 1px 3px rgba(0, 0, 0, 0.32) !important;
         }}
 
         /* React Aria DateInput & Calendar Popup (Streamlit 1.67 — Dual Light/Dark Mode!) */
@@ -1179,7 +1263,8 @@ def inject_global_css(theme_mode: str = "light", show_sidebar: bool = True) -> N
            ============================================================== */
         .ml-tx-table-wrap {{
             width: 100%;
-            max-height: 390px;
+            max-height: 410px;
+            overflow-x: auto;
             overflow-y: auto;
             border: 1px solid var(--ml-border);
             border-radius: 11px;
@@ -1189,7 +1274,7 @@ def inject_global_css(theme_mode: str = "light", show_sidebar: bool = True) -> N
             width: 100%;
             border-collapse: separate;
             border-spacing: 0;
-            font-size: 0.82rem;
+            font-size: 0.80rem;
             color: var(--ml-ink);
         }}
         .ml-tx-table thead th {{
@@ -1197,17 +1282,18 @@ def inject_global_css(theme_mode: str = "light", show_sidebar: bool = True) -> N
             top: 0;
             background: var(--ml-surface-alt);
             color: var(--ml-muted);
-            font-size: 0.70rem;
+            font-size: 0.69rem;
             font-weight: 600;
             text-transform: uppercase;
-            letter-spacing: 0.05em;
+            letter-spacing: 0.04em;
             text-align: left;
-            padding: 10px 13px;
+            padding: 9px 9px;
+            white-space: nowrap;
             border-bottom: 1px solid var(--ml-border);
             z-index: 2;
         }}
         .ml-tx-table tbody td {{
-            padding: 9px 13px;
+            padding: 8px 9px;
             border-bottom: 1px solid var(--ml-border);
             color: var(--ml-ink);
             vertical-align: middle;
@@ -1264,20 +1350,39 @@ def inject_global_css(theme_mode: str = "light", show_sidebar: bool = True) -> N
             background-color: {code_bg} !important;
             color: {code_ink} !important;
         }}
-        div[data-testid="stFileUploaderDropzone"] {{
+        /* FileUploader (`<section data-testid="stFileUploaderDropzone">` in Streamlit 1.67) */
+        section[data-testid="stFileUploaderDropzone"],
+        div[data-testid="stFileUploaderDropzone"],
+        [data-testid="stFileUploaderDropzone"] {{
             background-color: var(--ml-surface-alt) !important;
-            border-color: var(--ml-border-strong) !important;
+            border: 1.5px dashed var(--ml-border-strong) !important;
+            border-radius: 12px !important;
+            padding: 12px 14px !important;
+            min-height: 62px !important;
             color: var(--ml-ink) !important;
         }}
-        div[data-testid="stFileUploaderDropzone"] small,
-        div[data-testid="stFileUploaderDropzone"] span,
-        div[data-testid="stFileUploaderDropzone"] div {{
+        [data-testid="stFileUploaderDropzoneInstructions"] *,
+        [data-testid="stFileUploaderDropzone"] small,
+        [data-testid="stFileUploaderDropzone"] span,
+        [data-testid="stFileUploaderDropzone"] div {{
             color: var(--ml-ink-sec) !important;
         }}
-        div[data-testid="stFileUploaderDropzone"] button {{
+        [data-testid="stFileUploaderDropzone"] button {{
             background-color: {btn_bg} !important;
             color: var(--ml-ink) !important;
             border: 1px solid var(--ml-border-strong) !important;
+            border-radius: 9px !important;
+            padding: 0.30rem 0.85rem !important;
+        }}
+        [data-testid="stFileUploaderDropzone"] button *,
+        [data-testid="stFileUploaderDropzone"] button span,
+        [data-testid="stFileUploaderDropzone"] button svg {{
+            color: var(--ml-ink) !important;
+            fill: var(--ml-ink) !important;
+        }}
+        [data-testid="stFileUploader"] [data-testid="stFileUploaderFile"] *,
+        [data-testid="stFileUploaderFileName"] {{
+            color: var(--ml-ink) !important;
         }}
         div[data-testid="stNumberInputContainer"],
         div[data-testid="stNumberInputContainer"] > div {{
@@ -1298,14 +1403,44 @@ def inject_global_css(theme_mode: str = "light", show_sidebar: bool = True) -> N
             border-radius: 13px !important;
             animation: mlFadeUp 240ms ease both;
         }}
-        div[data-testid="stExpander"] {{
+        div[data-testid="stExpander"],
+        div[data-testid="stExpander"] details {{
             background-color: var(--ml-surface) !important;
-            border-color: var(--ml-border) !important;
+            border: 1px solid var(--ml-border) !important;
             border-radius: 11px !important;
-        }}
-        div[data-testid="stExpander"] summary span,
-        div[data-testid="stExpander"] summary p {{
             color: var(--ml-ink) !important;
+        }}
+        div[data-testid="stExpander"] details {{
+            border: none !important;
+        }}
+        div[data-testid="stExpander"] summary,
+        div[data-testid="stExpander"] details[open] > summary {{
+            background-color: var(--ml-surface-alt) !important;
+            color: var(--ml-ink) !important;
+            border-radius: 10px !important;
+        }}
+        div[data-testid="stExpander"] summary:hover {{
+            background-color: var(--ml-primary-soft) !important;
+            color: var(--ml-primary) !important;
+        }}
+        div[data-testid="stExpander"] summary *,
+        div[data-testid="stExpander"] summary span,
+        div[data-testid="stExpander"] summary p,
+        div[data-testid="stExpander"] summary svg {{
+            color: var(--ml-ink) !important;
+            fill: var(--ml-ink) !important;
+        }}
+        div[data-testid="stExpander"] summary:hover *,
+        div[data-testid="stExpander"] summary:hover span,
+        div[data-testid="stExpander"] summary:hover p,
+        div[data-testid="stExpander"] summary:hover svg {{
+            color: var(--ml-primary) !important;
+            fill: var(--ml-primary) !important;
+        }}
+        div[data-testid="stExpanderDetails"] {{
+            background-color: var(--ml-surface) !important;
+            color: var(--ml-ink) !important;
+            border-top: 1px solid var(--ml-border) !important;
         }}
         /* Streamlit 1.67 Modal/Dialog Portal (`div[data-testid="stDialog"] > div` holds bgColor; inner Dialog is `<section role="dialog">`) */
         div[data-testid="stDialog"] {{
@@ -1380,19 +1515,29 @@ def inject_global_css(theme_mode: str = "light", show_sidebar: bool = True) -> N
         }}
         div[data-testid="stChatInput"],
         div[data-testid="stChatInput"] > div {{
-            background-color: {input_bg} !important;
-            border: 1.5px solid var(--ml-border-strong) !important;
+            background-color: {'#1B152E' if is_dark else '#FFFFFF'} !important;
+            color: var(--ml-ink) !important;
+            border: 1.5px solid {'#5E417B' if is_dark else p['border_strong']} !important;
             border-radius: 16px !important;
-            box-shadow: {'0 10px 30px -6px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(244, 114, 182, 0.10)' if is_dark else '0 8px 24px -6px rgba(24, 16, 36, 0.10)'} !important;
+            box-shadow: {'0 10px 30px -6px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(244, 114, 182, 0.14)' if is_dark else '0 8px 24px -6px rgba(24, 16, 36, 0.10)'} !important;
             transition: border-color 180ms ease, box-shadow 180ms ease !important;
         }}
         div[data-testid="stChatInput"] > div:focus-within {{
             border-color: var(--ml-primary) !important;
-            box-shadow: {'0 10px 30px -6px rgba(0, 0, 0, 0.72), 0 0 0 3px rgba(244, 114, 182, 0.22)' if is_dark else '0 8px 26px -6px rgba(194, 24, 91, 0.16), 0 0 0 3px rgba(194, 24, 91, 0.14)'} !important;
+            box-shadow: {'0 10px 30px -6px rgba(0, 0, 0, 0.72), 0 0 0 3px rgba(244, 114, 182, 0.25)' if is_dark else '0 8px 26px -6px rgba(194, 24, 91, 0.16), 0 0 0 3px rgba(194, 24, 91, 0.14)'} !important;
         }}
-        div[data-testid="stChatInput"] textarea {{
+        div[data-testid="stChatInput"] textarea,
+        textarea[data-testid="stChatInputTextArea"] {{
             background-color: transparent !important;
             color: var(--ml-ink) !important;
+            -webkit-text-fill-color: var(--ml-ink) !important;
+            font-weight: 500 !important;
+        }}
+        div[data-testid="stChatInput"] textarea::placeholder,
+        textarea[data-testid="stChatInputTextArea"]::placeholder {{
+            color: {'#C8C1DC' if is_dark else '#64748B'} !important;
+            -webkit-text-fill-color: {'#C8C1DC' if is_dark else '#64748B'} !important;
+            opacity: 1 !important;
         }}
         button[data-testid="stChatInputSubmitButton"]:disabled {{
             background-color: var(--ml-surface-alt) !important;
@@ -1766,32 +1911,44 @@ def inject_global_css(theme_mode: str = "light", show_sidebar: bool = True) -> N
         main button[data-testid="stBaseButton-primaryFormSubmit"],
         div[data-testid="stDialog"] button[data-testid="stBaseButton-primary"],
         div[data-testid="stDialog"] button[data-testid="stBaseButton-primaryFormSubmit"],
-        div[data-testid="stPopoverBody"] button[data-testid="stBaseButton-primary"] {{
-            background: linear-gradient(135deg, #D81B60 0%, #AD1457 100%) !important;
+        [role="dialog"] button[data-testid="stBaseButton-primary"],
+        [role="dialog"] button[data-testid="stBaseButton-primaryFormSubmit"],
+        div[data-testid="stPopoverBody"] button[data-testid="stBaseButton-primary"],
+        div[data-testid="stPopoverBody"] button[data-testid="stBaseButton-primaryFormSubmit"] {{
+            background: linear-gradient(135deg, #C2185B 0%, #9D174D 100%) !important;
+            background-color: #C2185B !important;
             color: #FFFFFF !important;
-            border: 1px solid #AD1457 !important;
+            border: 1px solid #9D174D !important;
             border-radius: 10px !important;
             font-weight: 600 !important;
             box-shadow: 0 3px 10px rgba(194, 24, 91, 0.25) !important;
-            transition: transform 160ms ease, box-shadow 160ms ease, filter 160ms ease !important;
+            transition: box-shadow 160ms ease, filter 160ms ease !important;
         }}
         main button[data-testid="stBaseButton-primary"]:hover,
         main button[data-testid="stBaseButton-primaryFormSubmit"]:hover,
         div[data-testid="stDialog"] button[data-testid="stBaseButton-primary"]:hover,
         div[data-testid="stDialog"] button[data-testid="stBaseButton-primaryFormSubmit"]:hover,
+        [role="dialog"] button[data-testid="stBaseButton-primary"]:hover,
+        [role="dialog"] button[data-testid="stBaseButton-primaryFormSubmit"]:hover,
         div[data-testid="stPopoverBody"] button[data-testid="stBaseButton-primary"]:hover,
         div[data-testid="stPopoverBody"] button[data-testid="stBaseButton-primaryFormSubmit"]:hover {{
-            transform: translateY(-1px) !important;
             box-shadow: 0 6px 16px rgba(216, 27, 96, 0.36) !important;
-            filter: brightness(1.05) !important;
+            filter: brightness(1.06) !important;
         }}
         main button[data-testid="stBaseButton-primary"] *,
         main button[data-testid="stBaseButton-primaryFormSubmit"] *,
         div[data-testid="stDialog"] button[data-testid="stBaseButton-primary"] *,
         div[data-testid="stDialog"] button[data-testid="stBaseButton-primaryFormSubmit"] *,
-        div[data-testid="stPopoverBody"] button[data-testid="stBaseButton-primary"] * {{
+        [role="dialog"] button[data-testid="stBaseButton-primary"] *,
+        [role="dialog"] button[data-testid="stBaseButton-primaryFormSubmit"] *,
+        div[data-testid="stPopoverBody"] button[data-testid="stBaseButton-primary"] *,
+        div[data-testid="stPopoverBody"] button[data-testid="stBaseButton-primaryFormSubmit"] * {{
             color: #FFFFFF !important;
+            -webkit-text-fill-color: #FFFFFF !important;
             fill: #FFFFFF !important;
+        }}
+        button[data-testid="stPopoverButton"] * {{
+            pointer-events: none !important;
         }}
 
         main button[data-testid="stBaseButton-secondary"],
@@ -1822,8 +1979,6 @@ def inject_global_css(theme_mode: str = "light", show_sidebar: bool = True) -> N
         }}
         main button[data-testid="stBaseButton-secondary"]:hover,
         main button[data-testid="stBaseButton-secondaryFormSubmit"]:hover,
-        main div[data-testid="stPopover"] > div > button:hover,
-        main div[data-testid="stPopover"] button[data-testid="stPopoverButton"]:hover,
         div[data-testid="stDialog"] button[data-testid="stBaseButton-secondary"]:hover,
         div[data-testid="stDialog"] button[data-testid="stBaseButton-secondaryFormSubmit"]:hover,
         div[data-testid="stPopoverBody"] button[data-testid="stBaseButton-secondary"]:hover,
@@ -1831,6 +1986,12 @@ def inject_global_css(theme_mode: str = "light", show_sidebar: bool = True) -> N
             border-color: var(--ml-primary) !important;
             background-color: {btn_hover_bg} !important;
             transform: translateY(-1px) !important;
+        }}
+        main div[data-testid="stPopover"] > div > button:hover,
+        main div[data-testid="stPopover"] button[data-testid="stPopoverButton"]:hover {{
+            border-color: var(--ml-primary) !important;
+            background-color: {btn_hover_bg} !important;
+            transform: none !important;
         }}
         main button[data-testid="stBaseButton-secondary"]:hover *,
         main button[data-testid="stBaseButton-secondaryFormSubmit"]:hover *,
@@ -1885,50 +2046,103 @@ def inject_global_css(theme_mode: str = "light", show_sidebar: bool = True) -> N
         /* ==============================================================
            FLOATING CIRCULAR AI HELP WIDGET (Bottom-Right Corner — Magenta)
            ============================================================== */
-        div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .ml-fab-marker) {{
-            position: fixed !important;
-            bottom: 22px !important;
-            right: 24px !important;
-            z-index: 9999 !important;
-            width: 54px !important;
+        div[data-testid="stElementContainer"]:has(.ml-fab-marker) {{
+            display: none !important;
+            margin: 0 !important;
+            padding: 0 !important;
+            height: 0 !important;
         }}
-        div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .ml-fab-marker) div[data-testid="stPopover"] button {{
-            width: 54px !important;
-            height: 54px !important;
-            min-height: 54px !important;
-            min-width: 54px !important;
+        .st-key-cg_fab_dock {{
+            position: fixed !important;
+            bottom: 14px !important;
+            right: 12px !important;
+            z-index: 990 !important;
+            width: 44px !important;
+            height: 44px !important;
+            margin: 0 !important;
+            padding: 0 !important;
+            gap: 0 !important;
+            pointer-events: auto !important;
+        }}
+        .st-key-cg_fab_dock div[data-testid="stPopover"],
+        .st-key-cg_fab_dock div[data-testid="stPopover"] > div {{
+            width: 44px !important;
+            height: 44px !important;
+            margin: 0 !important;
+            padding: 0 !important;
+            pointer-events: auto !important;
+        }}
+        .stApp .st-key-cg_fab_dock div[data-testid="stPopover"] button[data-testid="stPopoverButton"],
+        .stApp .st-key-cg_fab_dock div[data-testid="stPopover"] > div > button,
+        main .st-key-cg_fab_dock div[data-testid="stPopover"] button[data-testid="stPopoverButton"],
+        .st-key-cg_fab_dock div[data-testid="stPopover"] button {{
+            width: 44px !important;
+            height: 44px !important;
+            min-height: 44px !important;
+            min-width: 44px !important;
             padding: 0 !important;
             border-radius: 9999px !important;
             background: linear-gradient(145deg, #C2185B 0%, #AD1457 55%, #880E4F 100%) !important;
+            background-color: #C2185B !important;
             color: #FFFFFF !important;
-            border: 1.5px solid rgba(255,255,255,0.35) !important;
-            box-shadow: 0 10px 26px -4px rgba(194, 24, 91, 0.55) !important;
+            border: 1.5px solid rgba(255,255,255,0.38) !important;
+            box-shadow: 0 8px 20px -4px rgba(194, 24, 91, 0.52) !important;
             display: flex !important;
             align-items: center !important;
             justify-content: center !important;
-            transition: transform 180ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 180ms ease !important;
+            gap: 0 !important;
+            transform: none !important;
+            pointer-events: auto !important;
+            transition: box-shadow 160ms ease, filter 160ms ease !important;
         }}
-        div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .ml-fab-marker) div[data-testid="stPopover"] button:hover {{
-            transform: translateY(-2px) scale(1.04) !important;
-            box-shadow: 0 14px 32px -4px rgba(236, 72, 153, 0.68) !important;
+        .stApp .st-key-cg_fab_dock div[data-testid="stPopover"] button[data-testid="stPopoverButton"]:hover,
+        main .st-key-cg_fab_dock div[data-testid="stPopover"] button[data-testid="stPopoverButton"]:hover,
+        .st-key-cg_fab_dock div[data-testid="stPopover"] button:hover {{
+            transform: none !important;
+            filter: brightness(1.08) !important;
+            box-shadow: 0 12px 26px -4px rgba(236, 72, 153, 0.68) !important;
         }}
-        div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .ml-fab-marker) div[data-testid="stPopover"] button *,
-        div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .ml-fab-marker) div[data-testid="stPopover"] button span,
-        div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .ml-fab-marker) div[data-testid="stPopover"] button p {{
+        .stApp .st-key-cg_fab_dock div[data-testid="stPopover"] button[data-testid="stPopoverButton"] *,
+        .st-key-cg_fab_dock div[data-testid="stPopover"] button *,
+        .st-key-cg_fab_dock div[data-testid="stPopover"] button span,
+        .st-key-cg_fab_dock div[data-testid="stPopover"] button p {{
             color: #FFFFFF !important;
-            font-size: 1.35rem !important;
+            fill: #FFFFFF !important;
+            font-size: 1.25rem !important;
             margin: 0 !important;
+            pointer-events: none !important;
         }}
-        div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .ml-fab-marker) div[data-testid="stPopover"] button svg {{
+        .stApp .st-key-cg_fab_dock button[data-testid="stPopoverButton"] > div > :nth-child(n+2),
+        .stApp .st-key-cg_fab_dock div[data-testid="stPopover"] button svg,
+        .st-key-cg_fab_dock div[data-testid="stPopover"] button svg {{
             display: none !important;
+            width: 0 !important;
+            height: 0 !important;
+        }}
+        .st-key-cg_fab_msg_scroll {{
+            padding: 6px 8px !important;
+        }}
+        .st-key-cg_fab_msg_scroll div[data-testid="stChatMessage"] {{
+            padding: 8px 10px !important;
+            margin: 2px 0 6px 0 !important;
+        }}
+        div[data-testid="stMetricValue"],
+        div[data-testid="stMetricValue"] > div {{
+            font-size: clamp(1.02rem, 1.35vw, 1.45rem) !important;
+            white-space: nowrap !important;
+            overflow: visible !important;
+            text-overflow: clip !important;
         }}
         div[data-testid="stPopoverBody"] {{
             background-color: var(--ml-surface) !important;
             color: var(--ml-ink) !important;
             border: 1px solid var(--ml-border-strong) !important;
             border-radius: 16px !important;
-            min-width: 350px !important;
-            max-width: 400px !important;
+            min-width: 332px !important;
+            max-width: 396px !important;
+            max-height: min(80vh, 560px) !important;
+            overflow-y: auto !important;
+            overflow-x: hidden !important;
             box-shadow: 0 20px 50px -12px rgba(24, 16, 36, 0.45) !important;
         }}
 
@@ -1960,6 +2174,10 @@ def inject_global_css(theme_mode: str = "light", show_sidebar: bool = True) -> N
         }}
 
         @media (max-width: 1200px) {{
+            div[data-testid="stToastContainer"],
+            .stToastContainer {{
+                top: 5.9rem !important;
+            }}
             /* Wrap 4-card KPI row into a roomy 2x2 grid on split-screen / compact windows so full VND amounts show! */
             div[data-testid="stHorizontalBlock"]:has(.ml-kpi-card) {{
                 flex-wrap: wrap !important;
@@ -1968,20 +2186,43 @@ def inject_global_css(theme_mode: str = "light", show_sidebar: bool = True) -> N
                 flex: 1 1 calc(50% - 0.75rem) !important;
                 min-width: calc(50% - 0.75rem) !important;
             }}
-            /* Let Top Utility Header wrap cleanly into 2 balanced rows on narrow split panes */
+            /* Let Top Utility Header wrap cleanly without vertical overlap */
             div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .ml-topbar-marker) div[data-testid="stHorizontalBlock"] {{
                 flex-wrap: wrap !important;
-                row-gap: 6px !important;
+                row-gap: 8px !important;
+                column-gap: 8px !important;
+                align-items: center !important;
+            }}
+            div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .ml-topbar-marker) div[data-testid="stColumn"] {{
+                min-width: fit-content !important;
+                flex: 0 1 auto !important;
+            }}
+            div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .ml-topbar-marker) div[data-testid="stColumn"]:first-child {{
+                flex: 1 1 200px !important;
+            }}
+            .ml-tx-table {{
+                font-size: 0.76rem;
+            }}
+            .ml-tx-table thead th,
+            .ml-tx-table tbody td {{
+                padding: 7px 6px;
             }}
         }}
 
         @media (max-width: 960px) {{
-            div[data-testid="stMainBlockContainer"] > div > div > div[data-testid="stHorizontalBlock"] {{
+            div[data-testid="stMainBlockContainer"] > div > div > div[data-testid="stHorizontalBlock"]:not(:has(.ml-topbar-page-title)) {{
                 flex-wrap: wrap !important;
             }}
-            div[data-testid="stMainBlockContainer"] > div > div > div[data-testid="stHorizontalBlock"] > div[data-testid="stColumn"] {{
+            div[data-testid="stMainBlockContainer"] > div > div > div[data-testid="stHorizontalBlock"]:not(:has(.ml-topbar-page-title)) > div[data-testid="stColumn"] {{
                 min-width: 100% !important;
                 flex: 1 1 100% !important;
+            }}
+            /* Keep core Ledger columns (Date, Desc, Category, Receipt, Amount, Delete) visible inside narrow split panes */
+            .ml-tx-table thead th:nth-child(3),
+            .ml-tx-table tbody td:nth-child(3),
+            .ml-tx-table thead th:nth-child(5),
+            .ml-tx-table tbody td:nth-child(5) {{
+                display: none;
             }}
         }}
 

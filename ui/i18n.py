@@ -419,6 +419,15 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "sp_cf_net_lbl": "Còn lại chi tự do",
         "sp_cf_ratio_lbl": "Tỷ lệ chi cố định / thu cố định",
         "sp_cf_no_inc_hint": "Thiết lập khoản thu cố định ở trên để tính tỷ lệ cam kết chi phí hàng tháng.",
+        "chat_no_search_match": "Không tìm thấy cuộc trò chuyện phù hợp.",
+        "sp_fixed_del_confirm_q": "Xác nhận xóa khoản chi cố định này?",
+        "sp_finc_del_confirm_q": "Xác nhận xóa khoản thu cố định này?",
+        "sp_fixed_amt_err": "Số tiền khoản chi cố định phải từ 1.000 đ đến 200.000.000 đ.",
+        "sp_finc_amt_err": "Số tiền khoản thu cố định phải từ 10.000 đ đến 10.000.000.000 đ.",
+        "profile_dialog_title": "Hồ sơ cá nhân",
+        "bank_preview_dialog_title": "Xem trước & Chọn giao dịch đồng bộ ngân hàng",
+        "help_clear_btn": "Xóa chat",
+        "search_tx_ph": "Highlands, Shopee, MBBank, Xăng...",
     },
     "en": {
         "brand_name": "CapyGo",
@@ -825,6 +834,15 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "sp_cf_net_lbl": "Discretionary Remaining",
         "sp_cf_ratio_lbl": "Fixed Expense / Income Ratio",
         "sp_cf_no_inc_hint": "Add a fixed income source above to compute your monthly commitment ratio.",
+        "chat_no_search_match": "No matching conversations found.",
+        "sp_fixed_del_confirm_q": "Delete this fixed expense?",
+        "sp_finc_del_confirm_q": "Delete this fixed income?",
+        "sp_fixed_amt_err": "Fixed expense amount must be between 1,000 and 200,000,000 VND.",
+        "sp_finc_amt_err": "Fixed income amount must be between 10,000 and 10,000,000,000 VND.",
+        "profile_dialog_title": "Personal Profile",
+        "bank_preview_dialog_title": "Preview & Import Bank Transactions",
+        "help_clear_btn": "Clear",
+        "search_tx_ph": "Highlands, Shopee, MBBank, Fuel...",
     },
 }
 
@@ -864,6 +882,37 @@ HABIT_LABELS_EN: dict[str, str] = {
     "Chi tiêu lẻ khác": "Other Small Spend",
 }
 
+_PROFILE_VI_TO_EN: dict[str, str] = {
+    "Sinh viên đại học": "University Student",
+    "Người trẻ mới đi làm": "Young Professional",
+    "Làm việc tự do": "Freelancer",
+    "Nhân viên văn phòng": "Office Staff / Manager",
+    "Kinh doanh cá nhân": "Small Business Owner",
+    "Khác": "Other",
+    "Cá nhân": "Personal",
+    "Kiểm soát chi tiêu cuối tháng và tránh thiếu hụt": "Control month-end spending & stay within budget",
+    "Tiết kiệm": "Save & build reserves",
+    "Kiểm soát chi tiêu": "Control spending",
+    "Xây quỹ dự phòng (3–6 tháng chi phí)": "Build a 3–6 month emergency fund",
+    "Tiết kiệm cho mục tiêu lớn (mua máy tính, xe, du lịch)": "Save for a big purchase (Laptop, vehicle, travel)",
+    "Cắt giảm khoản chi nhỏ lặp lại và gói định kỳ thừa": "Cut micro-spending leaks & unused subscriptions",
+}
+_PROFILE_EN_TO_VI: dict[str, str] = {
+    en_v: vi_k
+    for vi_k, en_v in _PROFILE_VI_TO_EN.items()
+    if vi_k not in ("Tiết kiệm", "Kiểm soát chi tiêu")
+}
+
+
+def localize_profile_field(value: str, lang: str = "vi") -> str:
+    """Translate stored occupation or financial goal between VI and EN without mutating DB values."""
+    raw = str(value or "").strip()
+    if not raw:
+        return ""
+    if str(lang or "vi").lower() == "en":
+        return _PROFILE_VI_TO_EN.get(raw, raw)
+    return _PROFILE_EN_TO_VI.get(raw, raw)
+
 
 def cat_label(category: str, lang: str = "vi") -> str:
     """Return localized display label for a canonical category key."""
@@ -877,6 +926,21 @@ def habit_label(habit_group: str, lang: str = "vi") -> str:
     if str(lang).lower() == "en":
         return HABIT_LABELS_EN.get(raw, raw)
     return raw
+
+
+def fmt_count_unit(
+    count: int | float,
+    vi_unit: str,
+    en_singular: str,
+    en_plural: str | None = None,
+    lang: str = "vi",
+) -> str:
+    """Format count + unit with proper English singular/plural grammar (`1 item` vs `2 items`)."""
+    n_int = int(count)
+    if str(lang or "vi").strip().lower() == "en":
+        unit = en_singular if abs(n_int) == 1 else (en_plural or f"{en_singular}s")
+        return f"{n_int} {unit}"
+    return f"{n_int} {vi_unit}"
 
 
 def fmt_month_label(ym: str, lang: str = "vi", is_latest: bool = False) -> str:

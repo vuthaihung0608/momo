@@ -27,8 +27,17 @@ def _fmt_vi_decimal_one(val: float) -> str:
     return f"{int_fmt},{dec_part}"
 
 
-def format_vnd_short(amount: float | int | None, show_sign: bool = False) -> str:
-    """Format VND concisely: `1,7 tr`, `2 tr`, `350k`, `1,2 tỷ`, `0 đ`, negative `−2 tr`."""
+def _fmt_en_decimal_one(val: float) -> str:
+    """Format a positive float to at most 1 decimal place using English dot separator."""
+    rounded = round(val, 1)
+    if abs(rounded - round(rounded)) < 1e-9:
+        return f"{int(round(rounded)):,}"
+    return f"{rounded:,.1f}"
+
+
+def format_vnd_short(amount: float | int | None, show_sign: bool = False, lang: str = "vi") -> str:
+    """Format VND concisely: `1,7 tr` / `1.7M`, `2 tr` / `2M`, `350k`, `1,2 tỷ` / `1.2B`, `0 đ`."""
+    is_en = str(lang or "vi").strip().lower() == "en"
     if amount is None:
         return "0 đ"
     try:
@@ -49,28 +58,37 @@ def format_vnd_short(amount: float | int | None, show_sign: bool = False) -> str
         sign = "+"
 
     abs_val = abs(value)
+    dec_fn = _fmt_en_decimal_one if is_en else _fmt_vi_decimal_one
+    bil_u = "B" if is_en else " tỷ"
+    mil_u = "M" if is_en else " tr"
+
     if abs_val >= 1_000_000_000:
-        return f"{sign}{_fmt_vi_decimal_one(abs_val / 1_000_000_000.0)} tỷ"
+        return f"{sign}{dec_fn(abs_val / 1_000_000_000.0)}{bil_u}"
 
     if abs_val >= 1_000_000:
         tr_round = round(abs_val / 1_000_000.0, 1)
         if tr_round >= 1000.0:
-            return f"{sign}{_fmt_vi_decimal_one(abs_val / 1_000_000_000.0)} tỷ"
-        return f"{sign}{_fmt_vi_decimal_one(abs_val / 1_000_000.0)} tr"
+            return f"{sign}{dec_fn(abs_val / 1_000_000_000.0)}{bil_u}"
+        return f"{sign}{dec_fn(abs_val / 1_000_000.0)}{mil_u}"
 
     if abs_val >= 1_000:
         if abs_val < 10_000:
             k_round = round(abs_val / 1_000.0, 1)
-            return f"{sign}{_fmt_vi_decimal_one(k_round)}k"
+            return f"{sign}{dec_fn(k_round)}k"
         k_int = int(round(abs_val / 1_000.0))
         if k_int >= 1000:
-            return f"{sign}1 tr"
+            return f"{sign}1{mil_u}"
         return f"{sign}{k_int}k"
 
     return f"{sign}{int(round(abs_val))} đ"
 
 
-def format_vnd(amount: float | int | None, show_sign: bool = False, compact: bool = False) -> str:
+def format_vnd(
+    amount: float | int | None,
+    show_sign: bool = False,
+    compact: bool = False,
+    lang: str = "vi",
+) -> str:
     """Format full VND amount as `1.708.659 đ` (or delegate to `format_vnd_short` when `compact=True`)."""
     if amount is None:
         return "0 đ"
@@ -82,7 +100,7 @@ def format_vnd(amount: float | int | None, show_sign: bool = False, compact: boo
         return "0 đ"
 
     if compact:
-        return format_vnd_short(value, show_sign=show_sign)
+        return format_vnd_short(value, show_sign=show_sign, lang=lang)
 
     rounded_int = int(round(value))
     if rounded_int == 0:
@@ -100,7 +118,7 @@ def format_vnd(amount: float | int | None, show_sign: bool = False, compact: boo
 
 def format_daily_rate(amount: float | int | None, lang: str = "vi") -> str:
     """Format daily rate cleanly without duplicate `đ` (e.g. `350k đ/ngày`, `0 đ/ngày`)."""
-    short = format_vnd_short(amount)
+    short = format_vnd_short(amount, lang=lang)
     unit = "đ/ngày" if lang == "vi" else "VND/day"
     if short.endswith(" đ"):
         base = short[:-2].strip()
@@ -109,16 +127,21 @@ def format_daily_rate(amount: float | int | None, lang: str = "vi") -> str:
 
 
 def format_budget_approx(amount: float | int | None, lang: str = "vi") -> str:
-    """Format secondary budget line, e.g. `≈ 100 triệu đ / tháng`."""
+    """Format secondary budget line, e.g. `≈ 100 triệu đ / tháng` or `≈ 7.5M VND / month`."""
+    is_en = str(lang or "vi").strip().lower() == "en"
     if amount is None:
-        return "≈ 0 đ / tháng" if lang == "vi" else "≈ 0 đ / month"
+        return "≈ 0 VND / month" if is_en else "≈ 0 đ / tháng"
     val = abs(float(amount))
-    suffix = "đ / tháng" if lang == "vi" else "VND / month"
+    suffix = "VND / month" if is_en else "đ / tháng"
+    dec_fn = _fmt_en_decimal_one if is_en else _fmt_vi_decimal_one
     if val >= 1_000_000_000:
-        return f"≈ {_fmt_vi_decimal_one(val / 1_000_000_000.0)} {'tỷ' if lang == 'vi' else 'B'} {suffix}"
+        unit_b = "B" if is_en else " tỷ"
+        return f"≈ {dec_fn(val / 1_000_000_000.0)}{unit_b} {suffix}"
     if val >= 1_000_000:
-        return f"≈ {_fmt_vi_decimal_one(val / 1_000_000.0)} {'triệu' if lang == 'vi' else 'M'} {suffix}"
-    return f"≈ {int(round(val)):,} {suffix}".replace(",", ".")
+        unit_m = "M" if is_en else " triệu"
+        return f"≈ {dec_fn(val / 1_000_000.0)}{unit_m} {suffix}"
+    int_fmt = f"{int(round(val)):,}" if is_en else f"{int(round(val)):,}".replace(",", ".")
+    return f"≈ {int_fmt} {suffix}"
 
 
 def _coerce_to_date(d: Any) -> date | None:
@@ -219,8 +242,10 @@ def compute_vnd_ticks(
     values: Sequence[float | int],
     include_zero: bool = True,
     target_ticks: int = 5,
+    lang: str = "vi",
 ) -> tuple[list[float], list[str]]:
     """Compute clean numeric `tickvals` and `format_vnd_short` `ticktext` for Plotly axes."""
+    is_en = str(lang or "vi").strip().lower() == "en"
     clean: list[float] = []
     for v in values:
         try:
@@ -241,7 +266,7 @@ def compute_vnd_ticks(
 
     if abs(hi - lo) < 1e-6:
         if abs(hi) < 1e-6:
-            return [0.0, 1_000_000.0], ["0 đ", "1 tr"]
+            return [0.0, 1_000_000.0], ["0 đ", "1M" if is_en else "1 tr"]
         pad = max(abs(hi) * 0.25, 100_000.0)
         lo -= pad
         hi += pad
@@ -267,7 +292,7 @@ def compute_vnd_ticks(
     if include_zero and 0.0 not in tick_vals and lo <= 0.0 <= hi:
         tick_vals = sorted(set(tick_vals + [0.0]))
 
-    tick_text = [format_vnd_short(tv) for tv in tick_vals]
+    tick_text = [format_vnd_short(tv, lang=lang) for tv in tick_vals]
     return tick_vals, tick_text
 
 

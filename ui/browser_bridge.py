@@ -18,6 +18,52 @@ import streamlit as st
 
 SID_COOKIE_NAME = "cg_sid"
 RECENT_COOKIE_NAME = "cg_recent"
+PREFS_COOKIE_NAME = "cg_prefs"
+_VALID_PAGES = {"overview", "spending", "forecast", "advisor", "settings"}
+
+
+def read_ui_prefs_cookie() -> dict[str, str]:
+    """Read browser UI preferences (`theme`, `lang`, `page`, `month`) from `cg_prefs` cookie."""
+    try:
+        cookies = st.context.cookies
+        raw = str(cookies.get(PREFS_COOKIE_NAME) or "").strip() if cookies else ""
+        if raw:
+            decoded = base64.urlsafe_b64decode(raw.encode("ascii") + b"===").decode("utf-8", errors="ignore")
+            parsed = json.loads(decoded)
+            if isinstance(parsed, dict):
+                out: dict[str, str] = {}
+                th = str(parsed.get("theme") or "").strip().lower()
+                if th in ("light", "dark"):
+                    out["theme"] = th
+                lg = str(parsed.get("lang") or "").strip().lower()
+                if lg in ("vi", "en"):
+                    out["lang"] = lg
+                pg = str(parsed.get("page") or "").strip().lower()
+                if pg in _VALID_PAGES:
+                    out["page"] = pg
+                mo = str(parsed.get("month") or "").strip()
+                if mo:
+                    out["month"] = mo
+                return out
+    except Exception:
+        pass
+    return {}
+
+
+def encode_ui_prefs_cookie(
+    theme_mode: str,
+    lang: str,
+    active_page: str,
+    selected_month: str | None = None,
+) -> str:
+    payload_obj = {
+        "theme": "dark" if str(theme_mode or "").strip().lower() == "dark" else "light",
+        "lang": "en" if str(lang or "").strip().lower() == "en" else "vi",
+        "page": str(active_page or "overview") if str(active_page or "") in _VALID_PAGES else "overview",
+        "month": str(selected_month or "").strip(),
+    }
+    raw = json.dumps(payload_obj, separators=(",", ":")).encode("utf-8")
+    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
 
 
 def get_request_user_agent() -> str:
@@ -160,6 +206,18 @@ def render_browser_bridge() -> None:
     """Emit zero-height JS bridge for cookie sync, `?sid=` URL scrubbing, and `spellcheck='false'`."""
     sid_op = st.session_state.pop("_cg_pending_sid_cookie", None)
     recent_val = st.session_state.pop("_cg_pending_recent_cookie", None)
+    cur_lang = str(st.session_state.get("lang", "vi")).strip().lower()
+    doc_title = (
+        "CapyGo · Spend smart, stay chill"
+        if cur_lang == "en"
+        else "CapyGo · Chi tiêu thông thái, tâm thái thảnh thơi"
+    )
+    prefs_encoded = encode_ui_prefs_cookie(
+        theme_mode=str(st.session_state.get("theme_mode", "light")),
+        lang=cur_lang,
+        active_page=str(st.session_state.get("active_page", "overview")),
+        selected_month=st.session_state.get("selected_month"),
+    )
 
     js_statements: list[str] = []
     if sid_op is not None:
@@ -180,19 +238,28 @@ def render_browser_bridge() -> None:
             f"doc.cookie = '{RECENT_COOKIE_NAME}=' + {safe_rec} + '; Path=/; Max-Age={90 * 86400}; SameSite=Lax';"
         )
 
+    safe_prefs = json.dumps(prefs_encoded)
+    safe_title = json.dumps(doc_title)
+    js_statements.append(
+        f"doc.cookie = '{PREFS_COOKIE_NAME}=' + {safe_prefs} + '; Path=/; Max-Age={90 * 86400}; SameSite=Lax';"
+    )
+
     cookie_js = "\n".join(js_statements)
     html_code = f"""<style>div[data-testid="stElementContainer"]:has(.cg-bridge-marker){{display:none!important;margin:0!important;height:0!important;}}</style><span class="cg-bridge-marker"></span><script>
     (function() {{
       try {{
         var win = window;
         var doc = document;
+        var pDoc = (win.parent && win.parent.document) ? win.parent.document : doc;
+        pDoc.title = {safe_title};
+        doc.title = {safe_title};
         {cookie_js}
         if (win.location && win.location.search && win.location.search.indexOf('sid=') !== -1) {{
           var url = new URL(win.location.href);
           url.searchParams.delete('sid');
           win.history.replaceState({{}}, '', url.pathname + url.search + url.hash);
         }}
-        function applyNoSpell(root) {{
+        function syncGuards(root) {{
           if (!root || !root.querySelectorAll) return;
           var nodes = root.querySelectorAll('input, textarea');
           for (var i = 0; i < nodes.length; i++) {{
@@ -200,11 +267,19 @@ def render_browser_bridge() -> None:
               nodes[i].setAttribute('spellcheck', 'false');
             }}
           }}
+          if (root.querySelector('[data-testid="stDialog"]')) {{
+            var openPops = root.querySelectorAll('button[data-testid="stPopoverButton"][aria-expanded="true"]');
+            for (var j = 0; j < openPops.length; j++) {{
+              if (!openPops[j].closest('[data-testid="stDialog"]')) {{
+                openPops[j].click();
+              }}
+            }}
+          }}
         }}
-        applyNoSpell(doc);
+        syncGuards(pDoc);
         if (!win.__cgSpellObserver) {{
-          win.__cgSpellObserver = new MutationObserver(function() {{ applyNoSpell(doc); }});
-          win.__cgSpellObserver.observe(doc.body, {{ childList: true, subtree: true }});
+          win.__cgSpellObserver = new MutationObserver(function() {{ syncGuards(pDoc); }});
+          win.__cgSpellObserver.observe(pDoc.body, {{ childList: true, subtree: true }});
         }}
       }} catch (e) {{}}
     }})();

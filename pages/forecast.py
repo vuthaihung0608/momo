@@ -16,7 +16,7 @@ from ui.components import (
     render_kpi_card,
     render_section_header,
 )
-from ui.i18n import cat_label, fmt_month_label, t
+from ui.i18n import cat_label, fmt_count_unit, fmt_month_label, t
 from ui.icons import icon_svg
 from ui.layout import open_quick_capture_modal
 from ui.service_adapter import forecast_cashflow, load_fixed_expenses
@@ -48,7 +48,7 @@ def render(
         ("scen_cut_ent", 0),
         ("scen_cancel_subs", False),
         ("scen_extra_cost", 0),
-        ("scen_extra_name", "Mua máy tính mới"),
+        ("scen_extra_name", ""),
     ):
         if k not in st.session_state:
             st.session_state[k] = default
@@ -78,6 +78,8 @@ def render(
                 st.rerun()
         return
 
+    scen_name_raw = str(st.session_state["scen_extra_name"] or "").strip()
+    extra_lbl_arg = scen_name_raw or ("Khoản chi dự kiến" if lang == "vi" else "Planned purchase")
     fixed_expenses = load_fixed_expenses(user["id"]) if user else []
     forecast = forecast_cashflow(
         df=df,
@@ -86,20 +88,26 @@ def render(
         cut_shopping_pct=int(st.session_state["scen_cut_shopping"]),
         cut_entertainment_pct=int(st.session_state["scen_cut_ent"]),
         extra_one_time_expense=float(st.session_state["scen_extra_cost"]),
-        extra_expense_label=str(st.session_state["scen_extra_name"] or "Khoản chi dự kiến"),
+        extra_expense_label=extra_lbl_arg,
         cancel_subscriptions=bool(st.session_state["scen_cancel_subs"]),
         fixed_expenses=fixed_expenses,
     )
 
     k1, k2, k3, k4 = st.columns(4)
     with k1:
+        st_lbl_map = {
+            "danger": t("status_overrun_risk", lang),
+            "warning": t("status_watch", lang),
+            "success": t("status_on_track", lang),
+        }
+        eom_pill = st_lbl_map.get(forecast["status_variant"], forecast["status_label"])
         render_kpi_card(
             label=t("kpi_eom", lang),
             value=format_vnd(forecast["eom_scenario_balance"]),
             icon_name="trending_up",
             icon_color=p["success"] if forecast["eom_scenario_balance"] >= 0 else p["danger"],
             icon_bg=p["success_soft"] if forecast["eom_scenario_balance"] >= 0 else p["danger_soft"],
-            pill_text=forecast["status_label"],
+            pill_text=eom_pill,
             pill_variant=forecast["status_variant"],
             footer_note=format_date(forecast["eom_date"]),
             sparkline="up" if forecast["eom_scenario_balance"] >= 0 else "down",
@@ -113,7 +121,7 @@ def render(
             icon_bg=p["primary_soft"],
             pill_text=format_daily_rate(forecast["adj_daily_var"], lang=lang),
             pill_variant="primary",
-            footer_note=f"{t('base_lbl', lang)}: {format_vnd(forecast['next_month_expense_base'], compact=True)}",
+            footer_note=f"{t('base_lbl', lang)}: {format_vnd(forecast['next_month_expense_base'], compact=True, lang=lang)}",
         )
     with k3:
         risk = int(forecast["overrun_risk"])
@@ -131,24 +139,26 @@ def render(
             icon_bg=p[f"{rv}_soft"],
             pill_text=risk_pill,
             pill_variant=rv,
-            footer_note=f"{t('budget_lbl', lang)}: {format_vnd(monthly_budget, compact=True)}",
+            footer_note=f"{t('budget_lbl', lang)}: {format_vnd(monthly_budget, compact=True, lang=lang)}",
         )
     with k4:
         bills_df = forecast["upcoming_bills"]
+        bills_cnt_lbl = fmt_count_unit(len(bills_df), "khoản", "item", "items", lang=lang)
+        bills_pill = f"{bills_cnt_lbl} / {'30 ngày' if lang == 'vi' else '30 days'}"
         render_kpi_card(
             label=t("kpi_upcoming", lang),
             value=format_vnd(forecast["upcoming_bills_total"]),
             icon_name="receipt",
             icon_color=p["warning"],
             icon_bg=p["warning_soft"],
-            pill_text=f"{len(bills_df)} {t('upcoming_bills_unit', lang)}",
+            pill_text=bills_pill,
             pill_variant="warning",
             footer_note=t("auto_deducted", lang),
         )
 
     st.markdown("<div style='height:12px;'></div>", unsafe_allow_html=True)
 
-    col_chart, col_lab = st.columns([1.55, 1.0])
+    col_chart, col_lab = st.columns([1.42, 1.05])
     with col_chart:
         with st.container(border=True):
             bt = forecast.get("backtest_metrics", {})
@@ -296,11 +306,42 @@ def render(
             )
             apply_plotly_theme(fig, height=340, theme_mode=theme_mode)
             apply_date_axis(fig, tl["date"])
-            apply_vnd_axis(fig, all_band_vals, axis="y")
+            apply_vnd_axis(fig, all_band_vals, axis="y", lang=lang)
             st.plotly_chart(fig, theme=None, config={"displayModeBar": False})
 
+        if str(lang or "vi").strip().lower() == "en":
+            hist_days = int(bt.get("history_days", 0))
+            rem_days = max(0, (pd.Timestamp(forecast["eom_date"]).date() - pd.Timestamp(today_dt).date()).days)
+            eom_ym = pd.Timestamp(forecast["eom_date"]).strftime("%m/%Y")
+            rec_scen = max(0.0, float(forecast["next_month_expense_scen"]) - float(forecast["adj_daily_var"]) * 30.0 - float(st.session_state["scen_extra_cost"]))
+            if dev_active:
+                en_p1 = (
+                    f"Model **{forecast.get('model_name', '')}** estimates variable daily spend at **{format_daily_rate(forecast['base_daily_var'], lang='en')}** "
+                    f"(backtest MAE ~{format_daily_rate(bt.get('mae_daily', 0), lang='en')} across {hist_days} history days)."
+                )
+            else:
+                en_p1 = (
+                    f"Average variable daily spending is currently **{format_daily_rate(forecast['base_daily_var'], lang='en')}** "
+                    f"(grounded in your latest {hist_days} days of activity)."
+                )
+            raw_points = [
+                en_p1,
+                f"Over the remaining {rem_days} day(s) of {eom_ym}, total monthly spend is projected to reach **{format_vnd(forecast['proj_cur_month_expense_scen'])}** against your **{format_vnd(monthly_budget)}** budget target.",
+                f"Next month's spending is projected around **{format_vnd(forecast['next_month_expense_scen'])}** (including **{format_vnd(rec_scen)}** in fixed bills and subscriptions).",
+            ]
+            if float(st.session_state["scen_extra_cost"]) > 0:
+                raw_points.append(
+                    f"Planned purchase **{extra_lbl_arg} ({format_vnd(float(st.session_state['scen_extra_cost']))})** brings your 30-day projected balance to **{format_vnd(forecast['balance_30d_scenario'])}**."
+                )
+            elif float(forecast["savings_vs_base_30d"]) > 50_000:
+                raw_points.append(
+                    f"Your active savings scenario retains an extra **{format_vnd(forecast['savings_vs_base_30d'])}** over the next 30 days!"
+                )
+        else:
+            raw_points = list(forecast["explanation_points"])
+
         clean_points: list[str] = []
-        for pt in forecast["explanation_points"]:
+        for pt in raw_points:
             txt_pt = str(pt)
             if not dev_active:
                 txt_pt = re.sub(
@@ -310,9 +351,10 @@ def render(
                 )
                 for tech_tok in ("Moving Average Baseline", "Moving Average", "Statsmodels", "SES", "WMA"):
                     txt_pt = txt_pt.replace(tech_tok, t("fc_pace_model_lbl", lang))
-            clean_points.append(txt_pt)
-        bullets_html = "".join(f"<li style='margin-bottom:4px;'>{pt}</li>" for pt in clean_points)
-        bullets_html = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", bullets_html)
+            escaped_pt = html.escape(txt_pt)
+            bold_pt = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", escaped_pt)
+            clean_points.append(f"<li style='margin-bottom:4px;'>{bold_pt}</li>")
+        bullets_html = "".join(clean_points)
         render_ai_banner(
             title="Giải thích xu hướng dự báo" if lang == "vi" else "Forecast Insights",
             body_html=f"<ul style='margin:6px 0 0 18px;padding:0;'>{bullets_html}</ul>",
@@ -328,39 +370,64 @@ def render(
                 icon_name="target",
                 theme_mode=theme_mode,
             )
-            p1, p2, p3 = st.columns(3)
-            with p1:
-                if st.button("Tiết kiệm" if lang == "vi" else "Save", icon=":material/savings:", key="fc_p_save", width="stretch"):
-                    st.session_state["scen_cut_food"] = 20
-                    st.session_state["scen_cut_shopping"] = 35
-                    st.session_state["scen_cut_ent"] = 20
-                    st.session_state["scen_cancel_subs"] = True
-                    st.session_state["scen_extra_cost"] = 0
-                    st.rerun()
-            with p2:
-                if st.button("Mua máy 15tr" if lang == "vi" else "15M Purchase", icon=":material/laptop_mac:", key="fc_p_lap", width="stretch"):
-                    st.session_state["scen_cut_food"] = 0
-                    st.session_state["scen_cut_shopping"] = 0
-                    st.session_state["scen_cut_ent"] = 0
-                    st.session_state["scen_cancel_subs"] = False
-                    st.session_state["scen_extra_cost"] = 15_000_000
-                    st.session_state["scen_extra_name"] = "Mua máy tính 15 triệu"
-                    st.rerun()
-            with p3:
-                if st.button("Đặt lại" if lang == "vi" else "Reset", icon=":material/restart_alt:", key="fc_p_rst", width="stretch"):
-                    st.session_state["scen_cut_food"] = 0
-                    st.session_state["scen_cut_shopping"] = 0
-                    st.session_state["scen_cut_ent"] = 0
-                    st.session_state["scen_cancel_subs"] = False
-                    st.session_state["scen_extra_cost"] = 0
-                    st.rerun()
+            st.markdown(
+                """
+                <style>
+                .st-key-fc_presets_row button {
+                    padding: 0.25rem 0.5rem !important;
+                    font-size: 0.77rem !important;
+                    white-space: nowrap !important;
+                }
+                .st-key-fc_presets_row button p {
+                    font-size: 0.77rem !important;
+                    white-space: nowrap !important;
+                    overflow: visible !important;
+                    text-overflow: clip !important;
+                }
+                </style>
+                """,
+                unsafe_allow_html=True,
+            )
+            with st.container(key="fc_presets_row"):
+                p1, p2, p3 = st.columns([1.05, 1.28, 0.95], gap="small")
+                with p1:
+                    if st.button("Tiết kiệm" if lang == "vi" else "Save", icon=":material/savings:", key="fc_p_save", width="stretch"):
+                        st.session_state["scen_cut_food"] = 20
+                        st.session_state["scen_cut_shopping"] = 35
+                        st.session_state["scen_cut_ent"] = 20
+                        st.session_state["scen_cancel_subs"] = True
+                        st.session_state["scen_extra_cost"] = 0
+                        st.session_state["scen_extra_name"] = ""
+                        st.rerun()
+                with p2:
+                    if st.button("Mua 15tr" if lang == "vi" else "Buy 15M", icon=":material/laptop_mac:", key="fc_p_lap", width="stretch"):
+                        st.session_state["scen_cut_food"] = 0
+                        st.session_state["scen_cut_shopping"] = 0
+                        st.session_state["scen_cut_ent"] = 0
+                        st.session_state["scen_cancel_subs"] = False
+                        st.session_state["scen_extra_cost"] = 15_000_000
+                        st.session_state["scen_extra_name"] = "Mua máy tính 15 triệu" if lang == "vi" else "New Laptop 15M"
+                        st.rerun()
+                with p3:
+                    if st.button("Đặt lại" if lang == "vi" else "Reset", icon=":material/restart_alt:", key="fc_p_rst", width="stretch"):
+                        st.session_state["scen_cut_food"] = 0
+                        st.session_state["scen_cut_shopping"] = 0
+                        st.session_state["scen_cut_ent"] = 0
+                        st.session_state["scen_cancel_subs"] = False
+                        st.session_state["scen_extra_cost"] = 0
+                        st.session_state["scen_extra_name"] = ""
+                        st.rerun()
 
             st.slider("Giảm Ăn uống (%)" if lang == "vi" else "Cut Food (%)", 0, 50, key="scen_cut_food", step=5)
             st.slider("Giảm Mua sắm (%)" if lang == "vi" else "Cut Shopping (%)", 0, 70, key="scen_cut_shopping", step=5)
             st.slider("Giảm Giải trí (%)" if lang == "vi" else "Cut Entertainment (%)", 0, 60, key="scen_cut_ent", step=5)
             st.toggle("Tạm hủy gói giải trí định kỳ" if lang == "vi" else "Pause Entertainment Subscriptions", key="scen_cancel_subs")
             st.divider()
-            st.text_input("Khoản mua lớn dự kiến" if lang == "vi" else "Planned Purchase", key="scen_extra_name")
+            st.text_input(
+                "Khoản mua lớn dự kiến" if lang == "vi" else "Planned Purchase",
+                placeholder="Ví dụ: Mua máy tính mới" if lang == "vi" else "Ex: New laptop",
+                key="scen_extra_name",
+            )
             st.number_input("Số tiền (đ)" if lang == "vi" else "Amount (VND)", min_value=0, max_value=100_000_000, step=500_000, key="scen_extra_cost")
 
             is_dark = str(theme_mode).lower() == "dark"
@@ -417,18 +484,28 @@ def render(
                 icon_name="pie_chart",
                 theme_mode=theme_mode,
             )
-            wm1, wm2, wm3 = st.columns(3)
-            wm1.metric(
-                t("fc_pred_inc_lbl", lang),
-                format_vnd(wma_fc.get("predicted_income", 0.0)),
-            )
-            wm2.metric(
-                t("fc_pred_exp_lbl", lang),
-                format_vnd(wma_fc.get("predicted_expense", 0.0)),
-            )
-            wm3.metric(
-                t("fc_pred_net_lbl", lang),
-                format_vnd(wma_fc.get("predicted_net_cashflow", 0.0), show_sign=True),
+            pred_inc_v = float(wma_fc.get("predicted_income", 0.0))
+            pred_exp_v = float(wma_fc.get("predicted_expense", 0.0))
+            pred_net_v = float(wma_fc.get("predicted_net_cashflow", 0.0))
+            net_c = p["success"] if pred_net_v >= 0 else p["danger"]
+            st.markdown(
+                f"""
+                <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(168px,1fr));gap:10px;margin:8px 0 10px 0;">
+                    <div style="padding:10px 13px;border-radius:11px;border:1px solid {p['border']};background:{p['surface_alt']};">
+                        <div style="font-size:0.73rem;font-weight:600;color:{p['muted']};">{html.escape(t('fc_pred_inc_lbl', lang))}</div>
+                        <div class="ml-num" style="font-size:clamp(0.96rem,1.2vw,1.18rem);font-weight:700;color:{p['success']};margin-top:3px;">{html.escape(format_vnd(pred_inc_v))}</div>
+                    </div>
+                    <div style="padding:10px 13px;border-radius:11px;border:1px solid {p['border']};background:{p['surface_alt']};">
+                        <div style="font-size:0.73rem;font-weight:600;color:{p['muted']};">{html.escape(t('fc_pred_exp_lbl', lang))}</div>
+                        <div class="ml-num" style="font-size:clamp(0.96rem,1.2vw,1.18rem);font-weight:700;color:{p['danger']};margin-top:3px;">{html.escape(format_vnd(pred_exp_v))}</div>
+                    </div>
+                    <div style="padding:10px 13px;border-radius:11px;border:1px solid {p['border']};background:{p['surface_alt']};">
+                        <div style="font-size:0.73rem;font-weight:600;color:{p['muted']};">{html.escape(t('fc_pred_net_lbl', lang))}</div>
+                        <div class="ml-num" style="font-size:clamp(0.96rem,1.2vw,1.18rem);font-weight:700;color:{net_c};margin-top:3px;">{html.escape(format_vnd(pred_net_v, show_sign=True))}</div>
+                    </div>
+                </div>
+                """,
+                unsafe_allow_html=True,
             )
             raw_warn = str(wma_fc.get("warning") or "").strip()
             if raw_warn:

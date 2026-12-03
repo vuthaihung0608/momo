@@ -6,7 +6,7 @@ import html
 import pandas as pd
 import streamlit as st
 
-from ui.i18n import fmt_month_label, t
+from ui.i18n import fmt_count_unit, fmt_month_label, t
 from ui.icons import capygo_logo_html, icon_svg
 from ui.layout import open_quick_capture_modal
 from ui.service_adapter import (
@@ -381,12 +381,21 @@ def _render_assistant_payload(
     st.markdown('<span class="cg-adv-marker cg-adv-role-ai"></span>', unsafe_allow_html=True)
     st.markdown(content)
     if chart is not None:
+        is_horiz_bar = any(getattr(tr, "orientation", None) == "h" for tr in getattr(chart, "data", ()))
         apply_plotly_theme(
             chart,
             height=int(getattr(chart.layout, "height", None) or 270),
             show_legend=bool(getattr(chart.layout, "showlegend", False)),
             theme_mode=theme_mode,
         )
+        chart.update_xaxes(automargin=True)
+        chart.update_yaxes(automargin=True)
+        if is_horiz_bar:
+            chart.update_traces(cliponaxis=False, selector=dict(type="bar"))
+            chart.update_layout(margin=dict(l=112, r=68, t=18, b=24))
+        else:
+            chart.update_traces(cliponaxis=False, selector=dict(type="bar"))
+            chart.update_layout(margin=dict(l=58, r=20, t=30, b=24))
         st.plotly_chart(chart, key=chart_key, theme=None, config={"displayModeBar": False})
     if source:
         src_ic = icon_svg("shield_check", color=p["primary"], size=13)
@@ -466,12 +475,16 @@ def _render_history_panel(
             key="chat_search_query",
             label_visibility="collapsed",
         )
-        filtered = list_chat_sessions(uid, search_query=search_q) if str(search_q or "").strip() else all_sessions
+        has_search_q = bool(str(search_q or "").strip())
+        filtered = list_chat_sessions(uid, search_query=search_q) if has_search_q else all_sessions
 
         if not filtered:
+            empty_hist_msg = (
+                t("chat_no_search_match", lang) if (has_search_q and all_sessions) else t("chat_empty_hist", lang)
+            )
             st.markdown(
                 f"<div style='font-size:0.80rem;color:{p['muted']};padding:14px 6px;text-align:center;line-height:1.45;'>"
-                f"{html.escape(t('chat_empty_hist', lang))}</div>",
+                f"{html.escape(empty_hist_msg)}</div>",
                 unsafe_allow_html=True,
             )
         else:
@@ -482,6 +495,7 @@ def _render_history_panel(
                 ("7d", t("chat_grp_7d", lang)),
                 ("older", t("chat_grp_older", lang)),
             ]
+            chat_pop_ver = int(st.session_state.get("_adv_chat_pop_ver", 0))
             scroll_box = st.container(height=440, border=False) if len(filtered) > 6 else st.container()
             with scroll_box:
                 for b_key, b_label in bucket_defs:
@@ -514,8 +528,12 @@ def _render_history_panel(
                                 st.query_params["chat"] = str(sid)
                                 st.rerun()
                         with row_c2:
-                            with st.popover("", icon=":material/more_horiz:"):
-                                with st.form(f"chat_rename_form_{sid}"):
+                            with st.popover(
+                                "",
+                                icon=":material/more_horiz:",
+                                key=f"chat_more_pop_{sid}_{chat_pop_ver}",
+                            ):
+                                with st.form(f"chat_rename_form_{sid}_{chat_pop_ver}"):
                                     new_t = st.text_input(
                                         t("chat_rename_lbl", lang),
                                         value=sess["title"],
@@ -530,8 +548,9 @@ def _render_history_panel(
                                 if sub_ren:
                                     ok_r, err_r = rename_chat_session(uid, sid, new_t)
                                     if err_r or not ok_r:
-                                        st.error(err_r or "Lỗi đổi tên.")
+                                        st.error(err_r or ("Failed to rename." if lang == "en" else "Lỗi đổi tên."))
                                     else:
+                                        st.session_state["_adv_chat_pop_ver"] = chat_pop_ver + 1
                                         st.rerun()
 
                                 pin_lbl = t("chat_act_unpin", lang) if is_pinned else t("chat_act_pin", lang)
@@ -543,6 +562,7 @@ def _render_history_panel(
                                     width="stretch",
                                 ):
                                     set_pin_chat_session(uid, sid, not is_pinned)
+                                    st.session_state["_adv_chat_pop_ver"] = chat_pop_ver + 1
                                     st.rerun()
 
                                 confirm_del_sid = st.session_state.get("chat_confirm_del_sid")
@@ -567,6 +587,7 @@ def _render_history_panel(
                                         ):
                                             delete_chat_session(uid, sid)
                                             st.session_state.pop("chat_confirm_del_sid", None)
+                                            st.session_state["_adv_chat_pop_ver"] = chat_pop_ver + 1
                                             if active_sid == sid:
                                                 st.session_state.pop("active_chat_session_id", None)
                                                 st.query_params.pop("chat", None)
@@ -664,7 +685,7 @@ def render(
 
     with col_main:
         # 1. Slim Top Header + New Chat Pill
-        h1, h2 = st.columns([3.7, 1.2], vertical_alignment="center")
+        h1, h2 = st.columns([3.05, 1.55], vertical_alignment="center")
         with h1:
             dot_svg = '<span class="ml-live-dot"></span>'
             sub_txt = active_meta["title"] if active_meta else t("adv_sub", lang)
@@ -716,7 +737,7 @@ def render(
                     <span>{html.escape(t('adv_ctx_period', lang))} · {html.escape(period_label)}</span>
                 </div>
                 <div class="cg-adv-ctx-metrics">
-                    <span class="cg-adv-stat"><strong>{metrics['tx_count']}</strong> {html.escape(t('tx_short', lang))}</span>
+                    <span class="cg-adv-stat"><strong>{metrics['tx_count']}</strong> {html.escape('transaction' if (lang == 'en' and metrics['tx_count'] == 1) else t('tx_short', lang))}</span>
                     <span class="cg-adv-stat">{html.escape(t('income_opt', lang))}: <strong class="ml-num" style="color:{p['success']};">{html.escape(format_vnd(metrics['income']))}</strong></span>
                     <span class="cg-adv-stat">{html.escape(t('expense_opt', lang))}: <strong class="ml-num" style="color:{p['danger']};">{html.escape(format_vnd(metrics['expense']))}</strong></span>
                     <span class="cg-adv-stat">{html.escape(t('kpi_balance', lang))}: <strong class="ml-num" style="color:{bal_col};">{html.escape(format_vnd(bal_val))}</strong></span>
@@ -807,7 +828,8 @@ def render(
                 retry_question = str(messages[-1]["content"])
 
         user_typed = st.chat_input(t("chat_placeholder", lang), key="adv_chat_input")
-        final_prompt = retry_question or pending_prompt or user_typed
+        clean_typed = str(user_typed or "").strip()
+        final_prompt = str(retry_question or pending_prompt or clean_typed or "").strip()
         is_retry = retry_question is not None
 
         if final_prompt and uid > 0:

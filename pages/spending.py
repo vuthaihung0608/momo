@@ -3,18 +3,20 @@
 from __future__ import annotations
 
 import html
+import time
 from typing import Any
 
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
+from src.capture import parse_strict_vnd_input
 from src.data_processing import is_dev_mode
 from ui.components import (
     render_kpi_card,
     render_section_header,
 )
-from ui.i18n import cat_label, fmt_month_label, habit_label, t
+from ui.i18n import cat_label, fmt_count_unit, fmt_month_label, habit_label, t
 from ui.icons import icon_svg
 from ui.layout import open_quick_capture_modal
 from ui.service_adapter import (
@@ -201,7 +203,7 @@ def _inject_spending_scoped_css(theme_mode: str) -> None:
             width: 100%;
             border-collapse: separate;
             border-spacing: 0;
-            font-size: 0.82rem;
+            font-size: 0.79rem;
         }}
         .cg-sp-table thead th {{
             position: sticky;
@@ -209,17 +211,18 @@ def _inject_spending_scoped_css(theme_mode: str) -> None:
             z-index: 2;
             background: {p['surface_alt']};
             color: {p['muted']};
-            font-size: 0.69rem;
+            font-size: 0.64rem;
             font-weight: 700;
             text-transform: uppercase;
-            letter-spacing: 0.04em;
-            padding: 9px 11px;
+            letter-spacing: 0.025em;
+            padding: 8px 6px;
             box-shadow: inset 0 -1px 0 {p['border']};
             text-align: left;
-            white-space: nowrap;
+            white-space: normal;
+            line-height: 1.25;
         }}
         .cg-sp-table tbody td {{
-            padding: 8.5px 11px;
+            padding: 8px 6px;
             border-bottom: 1px solid {p['border']};
             color: {p['ink']};
             vertical-align: middle;
@@ -303,6 +306,8 @@ def _inject_spending_scoped_css(theme_mode: str) -> None:
         }}
         div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .cg-sp-anom-row-marker) div[data-testid="stHorizontalBlock"] {{
             gap: 8px !important;
+            flex-wrap: wrap !important;
+            align-items: center !important;
         }}
         div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .cg-sp-anom-row-marker) button,
         div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .cg-sp-anom-row-marker) div[data-testid="stPopover"] button {{
@@ -402,13 +407,16 @@ def _inject_spending_scoped_css(theme_mode: str) -> None:
             background-color: {pink_soft_bg} !important;
             border: 1px solid {pink_soft_border} !important;
             color: {pink_soft_ink} !important;
-            font-size: 0.76rem !important;
+            font-size: 0.74rem !important;
             font-weight: 700 !important;
-            padding: 0.28rem 0.68rem !important;
+            padding: 0.28rem 0.85rem !important;
             min-height: 34px !important;
-            width: 100% !important;
+            width: auto !important;
+            max-width: 100% !important;
             box-shadow: none !important;
             white-space: nowrap !important;
+            overflow: hidden !important;
+            text-overflow: ellipsis !important;
             gap: 4px !important;
         }}
         main div[data-testid="stElementContainer"]:has(.cg-sp-pink-pill-marker) + div[data-testid="stElementContainer"] button:hover,
@@ -421,11 +429,11 @@ def _inject_spending_scoped_css(theme_mode: str) -> None:
         main div[data-testid="stElementContainer"]:has(.cg-sp-pink-pill-marker) + div[data-testid="stElementContainer"] div[data-testid="stPopover"] button * {{
             color: {pink_soft_ink} !important;
             fill: {pink_soft_ink} !important;
-            font-size: 0.76rem !important;
+            font-size: 0.74rem !important;
             font-weight: 700 !important;
             white-space: nowrap !important;
-            overflow: visible !important;
-            text-overflow: clip !important;
+            overflow: hidden !important;
+            text-overflow: ellipsis !important;
         }}
         main div[data-testid="stElementContainer"]:has(.cg-sp-pink-pill-marker) + div[data-testid="stElementContainer"] div[data-testid="stPopover"] button svg {{
             display: none !important;
@@ -523,13 +531,16 @@ def _inject_spending_scoped_css(theme_mode: str) -> None:
             background-color: {'rgba(16, 185, 129, 0.16)' if is_dark else '#ECFDF5'} !important;
             border: 1px solid {'#10B981' if is_dark else '#6EE7B7'} !important;
             color: {'#34D399' if is_dark else '#047857'} !important;
-            font-size: 0.76rem !important;
+            font-size: 0.74rem !important;
             font-weight: 700 !important;
-            padding: 0.28rem 0.68rem !important;
+            padding: 0.28rem 0.85rem !important;
             min-height: 34px !important;
-            width: 100% !important;
+            width: auto !important;
+            max-width: 100% !important;
             box-shadow: none !important;
             white-space: nowrap !important;
+            overflow: hidden !important;
+            text-overflow: ellipsis !important;
             gap: 4px !important;
         }}
         main div[data-testid="stElementContainer"]:has(.cg-sp-green-pill-marker) + div[data-testid="stElementContainer"] button:hover {{
@@ -539,9 +550,11 @@ def _inject_spending_scoped_css(theme_mode: str) -> None:
         main div[data-testid="stElementContainer"]:has(.cg-sp-green-pill-marker) + div[data-testid="stElementContainer"] button * {{
             color: {'#34D399' if is_dark else '#047857'} !important;
             fill: {'#34D399' if is_dark else '#047857'} !important;
-            font-size: 0.76rem !important;
+            font-size: 0.74rem !important;
             font-weight: 700 !important;
             white-space: nowrap !important;
+            overflow: hidden !important;
+            text-overflow: ellipsis !important;
         }}
 
         /* Full-Width Monthly Fixed Cashflow Summary Strip */
@@ -752,7 +765,7 @@ def _render_spending_status_banner(spikes: list[dict[str, Any]], theme_mode: str
         left_ic = icon_svg("alert_triangle", color="#FFFFFF", size=15)
         items_str = " · ".join(
             f"<strong>{html.escape(cat_label(s['category'], lang))}</strong> "
-            f"(+{s['change_pct']:.0f}%, +{html.escape(format_vnd(s['diff'], compact=True))})"
+            f"(+{s['change_pct']:.0f}%, +{html.escape(format_vnd(s['diff'], compact=True, lang=lang))})"
             for s in spikes[:3]
         )
         title_txt = html.escape(t("sp_banner_spike_title", lang))
@@ -978,23 +991,35 @@ def _render_category_trend_card(
             return
 
         # Case 2: >= 2 months -> Two-tone Brand Pink Grouped Bars (`So với tháng trước`) | Spline Lines (`Xu hướng nhiều tháng`)
-        m_opt1 = t("mom_col", lang)
-        m_opt2 = t("sp_trend_multi", lang)
+        m_opt1_lbl = t("mom_col", lang)
+        m_opt2_lbl = t("sp_trend_multi", lang)
         has_prev_period = not active_bd.empty and float(active_bd["prev_amount"].sum()) > 0
-        if st.session_state.get("sp_trend_mode") not in (m_opt1, m_opt2):
-            st.session_state["sp_trend_mode"] = m_opt1 if has_prev_period else m_opt2
+        tr_codes = ["mom", "multi"]
+        if st.session_state.get("sp_trend_mode_code") not in tr_codes:
+            st.session_state["sp_trend_mode_code"] = "mom" if has_prev_period else "multi"
+        tr_key = f"sp_trend_mode_{lang}"
+        if st.session_state.get(tr_key) not in tr_codes:
+            st.session_state[tr_key] = st.session_state["sp_trend_mode_code"]
+
+        def _sync_sp_trend() -> None:
+            v = st.session_state.get(tr_key)
+            if v in tr_codes:
+                st.session_state["sp_trend_mode_code"] = v
 
         t_view = (
             st.segmented_control(
                 "sp_trend_mode",
-                options=[m_opt1, m_opt2],
+                options=tr_codes,
+                format_func=lambda k: m_opt1_lbl if k == "mom" else m_opt2_lbl,
                 label_visibility="collapsed",
-                key="sp_trend_mode",
+                key=tr_key,
+                on_change=_sync_sp_trend,
             )
-            or m_opt2
+            or st.session_state["sp_trend_mode_code"]
         )
+        st.session_state["sp_trend_mode_code"] = t_view
 
-        if t_view == m_opt1:
+        if t_view == "mom":
             if not has_prev_period:
                 _render_empty_box(
                     t("sp_trend_empty_prev_title", lang),
@@ -1044,7 +1069,7 @@ def _render_category_trend_card(
                     marker=dict(color=cur_bar_colors, cornerradius=5),
                     hovertemplate=(
                         f"<b>%{{x}}</b><br>{html.escape(cur_lbl)}: %{{customdata[0]}}"
-                        f"<br>{html.escape(m_opt1)}: %{{customdata[1]}}<extra></extra>"
+                        f"<br>{html.escape(m_opt1_lbl)}: %{{customdata[1]}}<extra></extra>"
                     ),
                 )
             )
@@ -1061,7 +1086,7 @@ def _render_category_trend_card(
                     font=dict(size=11.5, color=p["ink_secondary"]),
                 ),
             )
-            apply_vnd_axis(fig_m, list(active_bd["prev_amount"]) + list(active_bd["amount"]), axis="y")
+            apply_vnd_axis(fig_m, list(active_bd["prev_amount"]) + list(active_bd["amount"]), axis="y", lang=lang)
             st.plotly_chart(fig_m, theme=None, config={"displayModeBar": False})
         else:
             x_labels = [format_year_month_short(ym, lang=lang) for ym in months]
@@ -1089,7 +1114,7 @@ def _render_category_trend_card(
                 margin=dict(l=60, r=14, t=36, b=32),
                 hovermode="x unified",
             )
-            apply_vnd_axis(fig_l, all_y_vals, axis="y")
+            apply_vnd_axis(fig_l, all_y_vals, axis="y", lang=lang)
             st.plotly_chart(fig_l, theme=None, config={"displayModeBar": False})
 
 
@@ -1196,6 +1221,7 @@ def _render_anomalies_blush_card(
             _render_empty_box(empty_msg, "", icon_name="check_circle", theme_mode=theme_mode, compact=True)
             return
 
+        anom_pop_ver = int(st.session_state.get("_sp_anom_pop_ver", 0))
         for idx, it in enumerate(visible_items):
             a_key = str(it["anom_key"])
             tx_id = it["tx_id"]
@@ -1208,7 +1234,11 @@ def _render_anomalies_blush_card(
             full_dt_str = html.escape(raw_dt)
             amt_str = html.escape(format_vnd(it["amount"]))
             ratio_str = html.escape(t("sp_anom_ratio_tpl", lang).format(r=f"{it['ratio']:.1f}"))
-            reason_str = html.escape(it["reason"]) if it.get("reason") else ""
+            if str(lang or "vi").strip().lower() == "en":
+                raw_reason = f"{it['ratio']:.1f}x higher than {cat_label(cat_raw, 'en')} average"
+            else:
+                raw_reason = f"Cao gấp {it['ratio']:.1f} lần mức trung bình nhóm {cat_label(cat_raw, 'vi')}"
+            reason_str = html.escape(raw_reason)
             sub_parts = [p_s for p_s in (dt_str, cat_lbl, reason_str) if p_s]
             sub_line = " · ".join(sub_parts)
             full_sub_line = " · ".join([p_s for p_s in (full_dt_str, cat_lbl, reason_str) if p_s])
@@ -1221,7 +1251,7 @@ def _render_anomalies_blush_card(
 
             with st.container(border=True):
                 st.markdown('<span class="cg-sp-marker cg-sp-anom-row-marker"></span>', unsafe_allow_html=True)
-                c_main, c_cat_act, c_ign_act = st.columns([5.2, 1.15, 0.95], gap="small", vertical_alignment="center")
+                c_main, c_cat_act, c_ign_act = st.columns([3.30, 1.95, 1.15], gap="small", vertical_alignment="center")
                 with c_main:
                     st.markdown(
                         f'<div class="cg-sp-anom-inline">'
@@ -1243,17 +1273,21 @@ def _render_anomalies_blush_card(
                     )
 
                 with c_cat_act:
-                    with st.popover(t("sp_anom_change_cat", lang), width="stretch"):
+                    with st.popover(
+                        t("sp_anom_change_cat", lang),
+                        width="stretch",
+                        key=f"sp_anom_pop_{a_key}_{idx}_{anom_pop_ver}",
+                    ):
                         cat_options = list(EXPENSE_CATEGORIES)
                         if cat_raw not in cat_options:
                             cat_options.append(cat_raw)
-                        with st.form(f"sp_anom_cat_form_{a_key}_{idx}"):
+                        with st.form(f"sp_anom_cat_form_{a_key}_{idx}_{anom_pop_ver}"):
                             chosen_cat = st.selectbox(
                                 t("sp_fixed_cat_lbl", lang),
                                 options=cat_options,
                                 index=cat_options.index(cat_raw),
                                 format_func=lambda c: cat_label(c, lang),
-                                key=f"sp_anom_sel_{a_key}_{idx}",
+                                key=f"sp_anom_sel_{a_key}_{idx}_{anom_pop_ver}",
                             )
                             sub_cat = st.form_submit_button(
                                 t("sp_anom_save_cat", lang),
@@ -1270,6 +1304,7 @@ def _render_anomalies_blush_card(
                                         new_category=chosen_cat,
                                     )
                                 if ok:
+                                    st.session_state["_sp_anom_pop_ver"] = anom_pop_ver + 1
                                     st.session_state["force_reload_db"] = True
                                     st.toast(t("sp_anom_cat_saved_toast", lang), icon=":material/check_circle:")
                                     st.rerun()
@@ -1309,6 +1344,18 @@ def _render_anomalies_blush_card(
                             st.rerun()
 
 
+def _toggle_micro_open() -> None:
+    st.session_state["sp_micro_open"] = not bool(st.session_state.get("sp_micro_open", True))
+
+
+def _toggle_add_fixed_form() -> None:
+    st.session_state["sp_show_add_fixed_form"] = not bool(st.session_state.get("sp_show_add_fixed_form", False))
+
+
+def _toggle_add_finc_form() -> None:
+    st.session_state["sp_show_add_finc_form"] = not bool(st.session_state.get("sp_show_add_finc_form", False))
+
+
 def _render_micro_spending_compact_card(
     micro: dict[str, Any],
     micro_tx_df: pd.DataFrame,
@@ -1333,11 +1380,15 @@ def _render_micro_spending_compact_card(
             theme_mode=theme_mode,
         )
 
-        sub_txt = (
-            t("sp_micro_sub_tpl", lang).format(n=cnt, pct=f"{shr:.1f}")
-            if cnt > 0
-            else t("sp_micro_empty", lang)
-        )
+        if cnt > 0:
+            tx_cnt_lbl = fmt_count_unit(cnt, "giao dịch", "transaction", "transactions", lang=lang)
+            sub_txt = (
+                f"{tx_cnt_lbl} • ~{shr:.1f}% of spend"
+                if str(lang or "vi").lower() == "en"
+                else f"{tx_cnt_lbl} • ~{shr:.1f}% tổng chi"
+            )
+        else:
+            sub_txt = t("sp_micro_empty", lang)
         avg_tip = f"{t('sp_micro_kpi_avg', lang)}: {format_vnd(avg_val)}" if cnt > 0 else ""
         avg_pill = (
             f' <span class="ml-pill ml-pill-neutral" style="margin-left:6px;">{html.escape(avg_tip)}</span>'
@@ -1345,10 +1396,10 @@ def _render_micro_spending_compact_card(
             else ""
         )
 
-        c_sum, c_chev = st.columns([4.8, 0.8], vertical_alignment="center")
+        c_sum, c_chev = st.columns([3.85, 1.05], gap="small", vertical_alignment="center")
         with c_sum:
             st.markdown(
-                f'<div title="{html.escape(avg_tip)}">'
+                f'<div style="min-width:0;" title="{html.escape(avg_tip)}">'
                 f'<div class="cg-sp-big-num">{html.escape(format_vnd(tot))}</div>'
                 f'<div class="cg-sp-sub-meta" style="display:flex;align-items:center;flex-wrap:wrap;gap:4px;">'
                 f'<span>{html.escape(sub_txt)}</span>{avg_pill}</div>'
@@ -1358,15 +1409,14 @@ def _render_micro_spending_compact_card(
         with c_chev:
             st.markdown('<span class="cg-sp-marker cg-sp-chevron-marker"></span>', unsafe_allow_html=True)
             chev_icon = ":material/keyboard_arrow_up:" if is_open else ":material/keyboard_arrow_down:"
-            if st.button(
+            st.button(
                 "",
                 icon=chev_icon,
                 help=t("sp_micro_toggle_help", lang),
                 key=f"sp_micro_toggle_btn_{selected_month}",
                 disabled=(cnt == 0),
-            ):
-                st.session_state["sp_micro_open"] = not is_open
-                st.rerun()
+                on_click=_toggle_micro_open,
+            )
 
         if cnt > 0:
             hdf = micro.get("top_habits", pd.DataFrame())
@@ -1433,19 +1483,19 @@ def _render_micro_spending_compact_card(
 
 
 def _render_fixed_expense_inline_form(user: dict, lang: str, key_suffix: str = "hdr") -> None:
-    with st.form(f"add_fixed_expense_form_{key_suffix}", clear_on_submit=True):
+    ver = int(st.session_state.get("sp_add_fix_ver", 0))
+    with st.form(f"add_fixed_expense_form_{key_suffix}_{ver}", clear_on_submit=False):
         f_name = st.text_input(
             t("sp_fixed_name_lbl", lang),
             placeholder=t("sp_fixed_name_ph", lang),
+            key=f"sp_add_fix_name_{key_suffix}_{ver}",
         )
         fc1, fc2 = st.columns(2)
         with fc1:
-            f_amt = st.number_input(
+            f_amt_raw = st.text_input(
                 t("sp_fixed_amt_lbl", lang),
-                min_value=1_000,
-                max_value=200_000_000,
-                value=500_000,
-                step=50_000,
+                value="500.000" if lang == "vi" else "500,000",
+                key=f"sp_add_fix_amt_{key_suffix}_{ver}",
             )
         with fc2:
             f_day = st.number_input(
@@ -1454,12 +1504,14 @@ def _render_fixed_expense_inline_form(user: dict, lang: str, key_suffix: str = "
                 max_value=31,
                 value=5,
                 step=1,
+                key=f"sp_add_fix_day_{key_suffix}_{ver}",
             )
         f_cat = st.selectbox(
             t("sp_fixed_cat_lbl", lang),
             options=EXPENSE_CATEGORIES,
             index=EXPENSE_CATEGORIES.index("Bills"),
             format_func=lambda c: cat_label(c, lang),
+            key=f"sp_add_fix_cat_{key_suffix}_{ver}",
         )
         b_save, b_cancel = st.columns([1.4, 0.9], gap="small")
         with b_save:
@@ -1478,18 +1530,44 @@ def _render_fixed_expense_inline_form(user: dict, lang: str, key_suffix: str = "
         st.session_state["sp_show_add_fixed_form"] = False
         st.rerun()
     if add_btn:
-        if not f_name.strip():
+        if st.session_state.get("_consumed_add_fix_ver") == ver:
+            st.session_state["sp_show_add_fixed_form"] = False
+            st.rerun()
+        name_clean = str(f_name or "").strip()
+        amt_val, amt_err = parse_strict_vnd_input(
+            f_amt_raw,
+            min_val=1_000.0,
+            max_val=200_000_000.0,
+            lang=lang,
+            label_vi="Số tiền khoản chi cố định",
+            label_en="Fixed expense amount",
+        )
+        day_val = int(f_day)
+        if not name_clean:
             st.error(t("sp_fixed_name_err", lang))
+        elif amt_err or amt_val is None:
+            st.error(amt_err or t("sp_fixed_amt_err", lang))
+        elif day_val < 1 or day_val > 31:
+            st.error("Ngày thanh toán phải từ 1 đến 31." if lang == "vi" else "Due day must be between 1 and 31.")
         else:
+            sig = (int(user["id"]), name_clean, round(amt_val, 2), str(f_cat), day_val)
+            prev_sub = st.session_state.get("_last_add_fix_sig")
+            now_ts = time.monotonic()
+            if prev_sub and prev_sub[0] == sig and (now_ts - float(prev_sub[1])) < 2.5:
+                st.session_state["sp_show_add_fixed_form"] = False
+                st.rerun()
+            st.session_state["_consumed_add_fix_ver"] = ver
+            st.session_state["_last_add_fix_sig"] = (sig, now_ts)
+            st.session_state["sp_add_fix_ver"] = ver + 1
             insert_fixed_expense(
                 user_id=user["id"],
-                name=f_name.strip(),
-                amount=float(f_amt),
+                name=name_clean,
+                amount=amt_val,
                 category=f_cat,
-                due_day=int(f_day),
+                due_day=day_val,
             )
             st.session_state["sp_show_add_fixed_form"] = False
-            st.toast(f"{t('sp_fixed_added_toast', lang)} ({f_name.strip()})", icon=":material/check_circle:")
+            st.toast(f"{t('sp_fixed_added_toast', lang)} ({name_clean})", icon=":material/check_circle:")
             st.rerun()
 
 
@@ -1500,13 +1578,14 @@ def _render_fixed_expenses_section(
     theme_mode: str,
     lang: str,
 ) -> None:
-    """Bottom-Right (~25% width): Compact summary card aligned with Col 2 + soft pink pill CTA + inline Edit/Delete."""
+    """Compact summary card + soft pink pill CTA + inline Edit/Delete confirmation."""
     p = get_palette(theme_mode)
     annual_est = float(recurring_monthly_total) * 12.0
     n_items = int(len(recurring_df)) if recurring_df is not None else 0
-    annual_str = format_vnd(annual_est, compact=(annual_est > 0))
+    annual_str = format_vnd(annual_est, compact=(annual_est > 0), lang=lang)
+    items_lbl = fmt_count_unit(n_items, "khoản", "item", "items", lang=lang)
     sub_meta = (
-        f"{n_items} {t('sp_items_unit', lang)} • ~{annual_str}/{t('sp_per_yr', lang)}"
+        f"{items_lbl} • ~{annual_str}/{t('sp_per_yr', lang)}"
         if n_items > 0
         else f"~{annual_str} / {t('sp_per_yr', lang)}"
     )
@@ -1520,39 +1599,26 @@ def _render_fixed_expenses_section(
             theme_mode=theme_mode,
         )
 
-        disp_monthly = format_vnd(recurring_monthly_total, compact=(recurring_monthly_total >= 10_000_000))
+        disp_monthly = format_vnd(recurring_monthly_total, compact=(recurring_monthly_total >= 10_000_000), lang=lang)
+        st.markdown(
+            f'<div title="{html.escape(format_vnd(recurring_monthly_total))}">'
+            f'<div class="cg-sp-big-num">{html.escape(disp_monthly)}</div>'
+            f'<div class="cg-sp-sub-meta" title="{html.escape(sub_meta)}">{html.escape(sub_meta)}</div>'
+            f'</div>',
+            unsafe_allow_html=True,
+        )
         if user:
-            c_tot, c_cta = st.columns([1.45, 1.15], gap="small", vertical_alignment="center")
-            with c_tot:
-                st.markdown(
-                    f'<div title="{html.escape(format_vnd(recurring_monthly_total))}">'
-                    f'<div class="cg-sp-big-num">{html.escape(disp_monthly)}</div>'
-                    f'<div class="cg-sp-sub-meta" title="{html.escape(sub_meta)}">{html.escape(sub_meta)}</div>'
-                    f'</div>',
-                    unsafe_allow_html=True,
-                )
-            with c_cta:
-                st.markdown('<span class="cg-sp-marker cg-sp-pink-pill-marker"></span>', unsafe_allow_html=True)
-                if st.button(
-                    t("sp_fixed_add_cta", lang),
-                    key="sp_fixed_add_toggle_btn",
-                    width="stretch",
-                ):
-                    st.session_state["sp_show_add_fixed_form"] = not bool(
-                        st.session_state.get("sp_show_add_fixed_form", False)
-                    )
-                    st.rerun()
+            st.markdown("<div style='height:6px;'></div>", unsafe_allow_html=True)
+            st.markdown('<span class="cg-sp-marker cg-sp-pink-pill-marker"></span>', unsafe_allow_html=True)
+            st.button(
+                t("sp_fixed_add_cta", lang),
+                key="sp_fixed_add_toggle_btn",
+                width="content",
+                on_click=_toggle_add_fixed_form,
+            )
             if st.session_state.get("sp_show_add_fixed_form", False):
                 st.markdown("<div style='height:6px;'></div>", unsafe_allow_html=True)
                 _render_fixed_expense_inline_form(user, lang, key_suffix="hdr")
-        else:
-            st.markdown(
-                f'<div>'
-                f'<div class="cg-sp-big-num">{html.escape(disp_monthly)}</div>'
-                f'<div class="cg-sp-sub-meta">{html.escape(sub_meta)}</div>'
-                f'</div>',
-                unsafe_allow_html=True,
-            )
 
         if recurring_df is None or recurring_df.empty:
             if not st.session_state.get("sp_show_add_fixed_form", False):
@@ -1568,6 +1634,8 @@ def _render_fixed_expenses_section(
         st.markdown("<div style='height:6px;'></div>", unsafe_allow_html=True)
         per_mo_unit = f"/{t('sp_per_mo', lang)}"
         next_lbl = "Kỳ tới" if lang == "vi" else "Next"
+        confirm_del_fix = st.session_state.get("sp_confirm_del_fix_id")
+        fix_edit_ver = int(st.session_state.get("_sp_fix_edit_ver", 0))
 
         for idx, r in recurring_df.iterrows():
             due = format_date(r["next_due_date"])
@@ -1589,7 +1657,7 @@ def _render_fixed_expenses_section(
                 f'<span class="cg-sp-cat-dot" style="background:{cat_col};margin-right:4px;"></span>{cat_lbl} · {html.escape(sub_txt)}</div>'
                 f'</div>'
                 f'<div class="ml-num" style="font-weight:700;font-size:0.82rem;color:{p["ink"]};flex-shrink:0;">'
-                f'{html.escape(format_vnd(r["avg_amount"], compact=True))}{html.escape(per_mo_unit)}</div>'
+                f'{html.escape(format_vnd(r["avg_amount"], compact=True, lang=lang))}{html.escape(per_mo_unit)}</div>'
                 f'</div>'
             )
 
@@ -1600,20 +1668,23 @@ def _render_fixed_expenses_section(
                     st.markdown(item_card_html, unsafe_allow_html=True)
                 with c_edit:
                     st.markdown('<span class="cg-sp-marker cg-sp-mini-act-marker"></span>', unsafe_allow_html=True)
-                    with st.popover("", icon=":material/edit:", help=t("sp_fixed_edit_help", lang)):
+                    with st.popover(
+                        "",
+                        icon=":material/edit:",
+                        help=t("sp_fixed_edit_help", lang),
+                        key=f"edit_fix_pop_{fid}_{idx}_{fix_edit_ver}",
+                    ):
                         cat_opts = list(EXPENSE_CATEGORIES)
                         if cat_raw not in cat_opts:
                             cat_opts.append(cat_raw)
-                        with st.form(f"edit_fixed_form_{fid}_{idx}"):
+                        def_e_amt = f"{max(int(round(float(r['avg_amount']))), 1_000):,}".replace(",", "." if lang == "vi" else ",")
+                        with st.form(f"edit_fixed_form_{fid}_{idx}_{fix_edit_ver}", clear_on_submit=False):
                             e_name = st.text_input(t("sp_fixed_name_lbl", lang), value=str(r["merchant"]))
                             ec1, ec2 = st.columns(2)
                             with ec1:
-                                e_amt = st.number_input(
+                                e_amt_raw = st.text_input(
                                     t("sp_fixed_amt_lbl", lang),
-                                    min_value=1_000,
-                                    max_value=200_000_000,
-                                    value=max(int(round(float(r["avg_amount"]))), 1_000),
-                                    step=50_000,
+                                    value=def_e_amt,
                                 )
                             with ec2:
                                 e_day = st.number_input(
@@ -1636,17 +1707,28 @@ def _render_fixed_expenses_section(
                                 width="stretch",
                             )
                         if save_edit:
-                            if not e_name.strip():
+                            e_amt, e_amt_err = parse_strict_vnd_input(
+                                e_amt_raw,
+                                min_val=1_000.0,
+                                max_val=200_000_000.0,
+                                lang=lang,
+                                label_vi="Số tiền khoản chi cố định",
+                                label_en="Fixed expense amount",
+                            )
+                            if not str(e_name or "").strip():
                                 st.error(t("sp_fixed_name_err", lang))
+                            elif e_amt_err or e_amt is None:
+                                st.error(e_amt_err or t("sp_fixed_amt_err", lang))
                             else:
                                 update_fixed_expense(
                                     fixed_id=fid,
                                     user_id=user["id"],
-                                    name=e_name.strip(),
+                                    name=str(e_name).strip(),
                                     amount=float(e_amt),
                                     category=e_cat,
                                     due_day=int(e_day),
                                 )
+                                st.session_state["_sp_fix_edit_ver"] = fix_edit_ver + 1
                                 st.toast(t("sp_fixed_updated_toast", lang), icon=":material/check_circle:")
                                 st.rerun()
                 with c_del:
@@ -1657,27 +1739,51 @@ def _render_fixed_expenses_section(
                         help=t("sp_fixed_del_help", lang),
                         key=f"del_fix_{fid}_{idx}",
                     ):
-                        delete_fixed_expense(fid, user_id=user["id"])
-                        st.toast(t("sp_fixed_deleted_toast", lang), icon=":material/delete:")
+                        st.session_state["sp_confirm_del_fix_id"] = None if confirm_del_fix == fid else fid
+                        st.session_state.pop("sp_confirm_del_finc_id", None)
                         st.rerun()
+
+                if confirm_del_fix == fid:
+                    st.caption(f"{t('sp_fixed_del_confirm_q', lang)} **{r['merchant']}**")
+                    df_c1, df_c2, _ = st.columns([1.2, 1.0, 2.8], gap="small")
+                    with df_c1:
+                        if st.button(
+                            t("del_confirm_btn", lang),
+                            key=f"del_fix_yes_{fid}_{idx}",
+                            type="primary",
+                            width="stretch",
+                        ):
+                            delete_fixed_expense(fid, user_id=user["id"])
+                            st.session_state.pop("sp_confirm_del_fix_id", None)
+                            st.toast(t("sp_fixed_deleted_toast", lang), icon=":material/delete:")
+                            st.rerun()
+                    with df_c2:
+                        if st.button(
+                            t("del_cancel_btn", lang),
+                            key=f"del_fix_no_{fid}_{idx}",
+                            type="secondary",
+                            width="stretch",
+                        ):
+                            st.session_state.pop("sp_confirm_del_fix_id", None)
+                            st.rerun()
             else:
                 st.markdown(item_card_html, unsafe_allow_html=True)
 
 
 def _render_fixed_income_inline_form(user: dict, lang: str, key_suffix: str = "hdr") -> None:
-    with st.form(f"add_fixed_income_form_{key_suffix}", clear_on_submit=True):
+    ver = int(st.session_state.get("sp_add_finc_ver", 0))
+    with st.form(f"add_fixed_income_form_{key_suffix}_{ver}", clear_on_submit=False):
         fi_name = st.text_input(
             t("sp_finc_name_lbl", lang),
             placeholder=t("sp_finc_name_ph", lang),
+            key=f"sp_add_finc_name_{key_suffix}_{ver}",
         )
         ic1, ic2 = st.columns(2)
         with ic1:
-            fi_amt = st.number_input(
+            fi_amt_raw = st.text_input(
                 t("sp_finc_amt_lbl", lang),
-                min_value=10_000,
-                max_value=10_000_000_000,
-                value=10_000_000,
-                step=500_000,
+                value="10.000.000" if lang == "vi" else "10,000,000",
+                key=f"sp_add_finc_amt_{key_suffix}_{ver}",
             )
         with ic2:
             fi_day = st.number_input(
@@ -1686,10 +1792,12 @@ def _render_fixed_income_inline_form(user: dict, lang: str, key_suffix: str = "h
                 max_value=31,
                 value=5,
                 step=1,
+                key=f"sp_add_finc_day_{key_suffix}_{ver}",
             )
         fi_note = st.text_input(
             t("sp_finc_note_lbl", lang),
             placeholder="Chuyển khoản lương cứng..." if lang == "vi" else "Direct payroll deposit...",
+            key=f"sp_add_finc_note_{key_suffix}_{ver}",
         )
         b_save, b_cancel = st.columns([1.4, 0.9], gap="small")
         with b_save:
@@ -1708,19 +1816,46 @@ def _render_fixed_income_inline_form(user: dict, lang: str, key_suffix: str = "h
         st.session_state["sp_show_add_finc_form"] = False
         st.rerun()
     if add_btn:
-        if not fi_name.strip():
+        if st.session_state.get("_consumed_add_finc_ver") == ver:
+            st.session_state["sp_show_add_finc_form"] = False
+            st.rerun()
+        name_clean = str(fi_name or "").strip()
+        amt_val, amt_err = parse_strict_vnd_input(
+            fi_amt_raw,
+            min_val=10_000.0,
+            max_val=10_000_000_000.0,
+            lang=lang,
+            label_vi="Số tiền khoản thu cố định",
+            label_en="Fixed income amount",
+        )
+        day_val = int(fi_day)
+        note_clean = str(fi_note or "").strip()
+        if not name_clean:
             st.error(t("sp_finc_name_err", lang))
+        elif amt_err or amt_val is None:
+            st.error(amt_err or t("sp_finc_amt_err", lang))
+        elif day_val < 1 or day_val > 31:
+            st.error("Ngày nhận dự kiến phải từ 1 đến 31." if lang == "vi" else "Expected pay day must be between 1 and 31.")
         else:
+            sig = (int(user["id"]), name_clean, round(amt_val, 2), day_val, note_clean)
+            prev_sub = st.session_state.get("_last_add_finc_sig")
+            now_ts = time.monotonic()
+            if prev_sub and prev_sub[0] == sig and (now_ts - float(prev_sub[1])) < 2.5:
+                st.session_state["sp_show_add_finc_form"] = False
+                st.rerun()
             try:
                 insert_fixed_income(
                     user_id=int(user["id"]),
-                    name=fi_name.strip(),
-                    amount=float(fi_amt),
-                    pay_day=int(fi_day),
-                    note=fi_note.strip(),
+                    name=name_clean,
+                    amount=amt_val,
+                    pay_day=day_val,
+                    note=note_clean,
                 )
+                st.session_state["_consumed_add_finc_ver"] = ver
+                st.session_state["_last_add_finc_sig"] = (sig, now_ts)
+                st.session_state["sp_add_finc_ver"] = ver + 1
                 st.session_state["sp_show_add_finc_form"] = False
-                st.toast(f"{t('sp_finc_added_toast', lang)} ({fi_name.strip()})", icon=":material/check_circle:")
+                st.toast(f"{t('sp_finc_added_toast', lang)} ({name_clean})", icon=":material/check_circle:")
                 st.rerun()
             except ValueError as ve:
                 st.error(str(ve))
@@ -1732,15 +1867,16 @@ def _render_fixed_incomes_section(
     theme_mode: str,
     lang: str,
 ) -> None:
-    """50%-width Fixed Monthly Income card: summary + `+ Thêm khoản thu cố định` + P2 received badges + Edit/Delete."""
+    """50%-width Fixed Monthly Income card: summary + `+ Thêm khoản thu cố định` + P2 received badges + Edit/Delete confirmation."""
     p = get_palette(theme_mode)
     inc_items: list[dict[str, Any]] = list(cf_summary.get("items") or [])
     inc_total = float(cf_summary.get("fixed_income_total") or 0.0)
     annual_est = float(cf_summary.get("fixed_income_annual") or 0.0)
     n_items = len(inc_items)
-    annual_str = format_vnd(annual_est, compact=(annual_est > 0))
+    annual_str = format_vnd(annual_est, compact=(annual_est > 0), lang=lang)
+    items_lbl = fmt_count_unit(n_items, "khoản", "item", "items", lang=lang)
     sub_meta = (
-        f"{n_items} {t('sp_items_unit', lang)} • ~{annual_str}/{t('sp_per_yr', lang)}"
+        f"{items_lbl} • ~{annual_str}/{t('sp_per_yr', lang)}"
         if n_items > 0
         else f"~{annual_str} / {t('sp_per_yr', lang)}"
     )
@@ -1754,40 +1890,27 @@ def _render_fixed_incomes_section(
             theme_mode=theme_mode,
         )
 
-        disp_monthly = format_vnd(inc_total, compact=(inc_total >= 10_000_000))
+        disp_monthly = format_vnd(inc_total, compact=(inc_total >= 10_000_000), lang=lang)
+        st.markdown(
+            f'<div title="{html.escape(format_vnd(inc_total))}">'
+            f'<div class="cg-sp-big-num" style="color:{p["success"] if inc_total > 0 else p["ink"]};">'
+            f'{html.escape(disp_monthly)}</div>'
+            f'<div class="cg-sp-sub-meta" title="{html.escape(sub_meta)}">{html.escape(sub_meta)}</div>'
+            f'</div>',
+            unsafe_allow_html=True,
+        )
         if user:
-            c_tot, c_cta = st.columns([1.35, 1.15], gap="small", vertical_alignment="center")
-            with c_tot:
-                st.markdown(
-                    f'<div title="{html.escape(format_vnd(inc_total))}">'
-                    f'<div class="cg-sp-big-num" style="color:{p["success"] if inc_total > 0 else p["ink"]};">'
-                    f'{html.escape(disp_monthly)}</div>'
-                    f'<div class="cg-sp-sub-meta" title="{html.escape(sub_meta)}">{html.escape(sub_meta)}</div>'
-                    f'</div>',
-                    unsafe_allow_html=True,
-                )
-            with c_cta:
-                st.markdown('<span class="cg-sp-marker cg-sp-green-pill-marker"></span>', unsafe_allow_html=True)
-                if st.button(
-                    t("sp_finc_add_cta", lang),
-                    key="sp_finc_add_toggle_btn",
-                    width="stretch",
-                ):
-                    st.session_state["sp_show_add_finc_form"] = not bool(
-                        st.session_state.get("sp_show_add_finc_form", False)
-                    )
-                    st.rerun()
+            st.markdown("<div style='height:6px;'></div>", unsafe_allow_html=True)
+            st.markdown('<span class="cg-sp-marker cg-sp-green-pill-marker"></span>', unsafe_allow_html=True)
+            st.button(
+                t("sp_finc_add_cta", lang),
+                key="sp_finc_add_toggle_btn",
+                width="content",
+                on_click=_toggle_add_finc_form,
+            )
             if st.session_state.get("sp_show_add_finc_form", False):
                 st.markdown("<div style='height:6px;'></div>", unsafe_allow_html=True)
                 _render_fixed_income_inline_form(user, lang, key_suffix="hdr")
-        else:
-            st.markdown(
-                f'<div>'
-                f'<div class="cg-sp-big-num">{html.escape(disp_monthly)}</div>'
-                f'<div class="cg-sp-sub-meta">{html.escape(sub_meta)}</div>'
-                f'</div>',
-                unsafe_allow_html=True,
-            )
 
         if not inc_items:
             if not st.session_state.get("sp_show_add_finc_form", False):
@@ -1803,6 +1926,8 @@ def _render_fixed_incomes_section(
         st.markdown("<div style='height:6px;'></div>", unsafe_allow_html=True)
         per_mo_unit = f"/{t('sp_per_mo', lang)}"
         next_lbl = "Kỳ tới" if lang == "vi" else "Next"
+        confirm_del_finc = st.session_state.get("sp_confirm_del_finc_id")
+        finc_edit_ver = int(st.session_state.get("_sp_finc_edit_ver", 0))
 
         for idx, item in enumerate(inc_items):
             iid = int(item["id"])
@@ -1827,7 +1952,7 @@ def _render_fixed_incomes_section(
                 f'<span class="cg-sp-cat-dot" style="background:{p["success"]};margin-right:4px;"></span>{html.escape(sub_txt)}</div>'
                 f'</div>'
                 f'<div class="ml-num" style="font-weight:700;font-size:0.84rem;color:{p["success"]};flex-shrink:0;">'
-                f'+{html.escape(format_vnd(item["amount"], compact=True))}{html.escape(per_mo_unit)}</div>'
+                f'+{html.escape(format_vnd(item["amount"], compact=True, lang=lang))}{html.escape(per_mo_unit)}</div>'
                 f'</div>'
             )
 
@@ -1837,17 +1962,20 @@ def _render_fixed_incomes_section(
                     st.markdown(item_card_html, unsafe_allow_html=True)
                 with c_edit:
                     st.markdown('<span class="cg-sp-marker cg-sp-mini-act-marker"></span>', unsafe_allow_html=True)
-                    with st.popover("", icon=":material/edit:", help=t("sp_finc_edit_help", lang)):
-                        with st.form(f"edit_finc_form_{iid}_{idx}"):
+                    with st.popover(
+                        "",
+                        icon=":material/edit:",
+                        help=t("sp_finc_edit_help", lang),
+                        key=f"edit_finc_pop_{iid}_{idx}_{finc_edit_ver}",
+                    ):
+                        def_ei_amt = f"{max(int(round(float(item['amount']))), 10_000):,}".replace(",", "." if lang == "vi" else ",")
+                        with st.form(f"edit_finc_form_{iid}_{idx}_{finc_edit_ver}", clear_on_submit=False):
                             e_name = st.text_input(t("sp_finc_name_lbl", lang), value=str(item["name"]))
                             ec1, ec2 = st.columns(2)
                             with ec1:
-                                e_amt = st.number_input(
+                                e_amt_raw = st.text_input(
                                     t("sp_finc_amt_lbl", lang),
-                                    min_value=10_000,
-                                    max_value=10_000_000_000,
-                                    value=max(int(round(float(item["amount"]))), 10_000),
-                                    step=500_000,
+                                    value=def_ei_amt,
                                 )
                             with ec2:
                                 e_day = st.number_input(
@@ -1865,18 +1993,29 @@ def _render_fixed_incomes_section(
                                 width="stretch",
                             )
                         if save_edit:
-                            if not e_name.strip():
+                            e_amt, e_amt_err = parse_strict_vnd_input(
+                                e_amt_raw,
+                                min_val=10_000.0,
+                                max_val=10_000_000_000.0,
+                                lang=lang,
+                                label_vi="Số tiền khoản thu cố định",
+                                label_en="Fixed income amount",
+                            )
+                            if not str(e_name or "").strip():
                                 st.error(t("sp_finc_name_err", lang))
+                            elif e_amt_err or e_amt is None:
+                                st.error(e_amt_err or t("sp_finc_amt_err", lang))
                             else:
                                 try:
                                     update_fixed_income(
                                         income_id=iid,
                                         user_id=int(user["id"]),
-                                        name=e_name.strip(),
+                                        name=str(e_name).strip(),
                                         amount=float(e_amt),
                                         pay_day=int(e_day),
-                                        note=e_note.strip(),
+                                        note=str(e_note or "").strip(),
                                     )
+                                    st.session_state["_sp_finc_edit_ver"] = finc_edit_ver + 1
                                     st.toast(t("sp_finc_updated_toast", lang), icon=":material/check_circle:")
                                     st.rerun()
                                 except ValueError as ve:
@@ -1889,9 +2028,33 @@ def _render_fixed_incomes_section(
                         help=t("sp_finc_del_help", lang),
                         key=f"del_finc_{iid}_{idx}",
                     ):
-                        delete_fixed_income(iid, user_id=int(user["id"]))
-                        st.toast(t("sp_finc_deleted_toast", lang), icon=":material/delete:")
+                        st.session_state["sp_confirm_del_finc_id"] = None if confirm_del_finc == iid else iid
+                        st.session_state.pop("sp_confirm_del_fix_id", None)
                         st.rerun()
+
+                if confirm_del_finc == iid:
+                    st.caption(f"{t('sp_finc_del_confirm_q', lang)} **{item['name']}**")
+                    di_c1, di_c2, _ = st.columns([1.2, 1.0, 2.8], gap="small")
+                    with di_c1:
+                        if st.button(
+                            t("del_confirm_btn", lang),
+                            key=f"del_finc_yes_{iid}_{idx}",
+                            type="primary",
+                            width="stretch",
+                        ):
+                            delete_fixed_income(iid, user_id=int(user["id"]))
+                            st.session_state.pop("sp_confirm_del_finc_id", None)
+                            st.toast(t("sp_finc_deleted_toast", lang), icon=":material/delete:")
+                            st.rerun()
+                    with di_c2:
+                        if st.button(
+                            t("del_cancel_btn", lang),
+                            key=f"del_finc_no_{iid}_{idx}",
+                            type="secondary",
+                            width="stretch",
+                        ):
+                            st.session_state.pop("sp_confirm_del_finc_id", None)
+                            st.rerun()
             else:
                 st.markdown(item_card_html, unsafe_allow_html=True)
 
@@ -2063,7 +2226,7 @@ def render(
                 icon_name="credit_card",
                 icon_color=p["danger"],
                 icon_bg=p["danger_soft"],
-                pill_text=f"{len(active_bd)} {t('sp_cat_count_unit', lang)}",
+                pill_text=fmt_count_unit(len(active_bd), "danh mục", "category", "categories", lang=lang),
                 pill_variant="neutral",
                 sparkline="down",
             )
@@ -2077,19 +2240,19 @@ def render(
                 icon_bg=p["primary_soft"],
                 pill_text=f"{spending['top_category_share']:.1f}%",
                 pill_variant="primary",
-                footer_note=format_vnd(spending["top_category_amount"], compact=True) if not active_bd.empty else "—",
+                footer_note=format_vnd(spending["top_category_amount"], compact=True, lang=lang) if not active_bd.empty else "—",
             )
         with k3:
             anom_cnt = len(anomalies_df)
             render_kpi_card(
                 label=t("kpi_anomalies", lang),
-                value=f"{anom_cnt} {t('tx_short', lang)}",
+                value=fmt_count_unit(anom_cnt, "giao dịch", "transaction", "transactions", lang=lang),
                 icon_name="alert_triangle",
                 icon_color=p["danger"] if anom_cnt > 0 else p["success"],
                 icon_bg=p["danger_soft"] if anom_cnt > 0 else p["success_soft"],
                 pill_text=t("sp_review_pill", lang) if anom_cnt > 0 else t("sp_stable_pill", lang),
                 pill_variant="danger" if anom_cnt > 0 else "success",
-                footer_note=format_vnd(anomalies_df["amount"].sum(), compact=True) if anom_cnt > 0 else "—",
+                footer_note=format_vnd(anomalies_df["amount"].sum(), compact=True, lang=lang) if anom_cnt > 0 else "—",
             )
         with k4:
             yr_est = float(spending["recurring_monthly_total"]) * 12.0
@@ -2099,9 +2262,9 @@ def render(
                 icon_name="repeat",
                 icon_color=p["warning"],
                 icon_bg=p["warning_soft"],
-                pill_text=f"{len(recurring_df)} {t('sp_items_unit', lang)}",
+                pill_text=fmt_count_unit(len(recurring_df), "khoản", "item", "items", lang=lang),
                 pill_variant="warning",
-                footer_note=f"~{format_vnd(yr_est, compact=(yr_est > 0))} / {t('sp_per_yr', lang)}",
+                footer_note=f"~{format_vnd(yr_est, compact=(yr_est > 0), lang=lang)} / {t('sp_per_yr', lang)}",
             )
         with k5:
             yr_inc = float(cf_summary["fixed_income_annual"])
@@ -2111,9 +2274,9 @@ def render(
                 icon_name="wallet",
                 icon_color=p["success"],
                 icon_bg=p["success_soft"],
-                pill_text=f"{cf_summary['count']} {t('sp_items_unit', lang)}",
+                pill_text=fmt_count_unit(cf_summary["count"], "khoản", "item", "items", lang=lang),
                 pill_variant="success",
-                footer_note=f"~{format_vnd(yr_inc, compact=(yr_inc > 0))} / {t('sp_per_yr', lang)}",
+                footer_note=f"~{format_vnd(yr_inc, compact=(yr_inc > 0), lang=lang)} / {t('sp_per_yr', lang)}",
             )
 
     # 3. Spending Status Banner (Left solid circle + 2 lines | Right `✓ Tích cực` / `⚠ Cần chú ý` pill)

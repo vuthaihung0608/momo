@@ -205,7 +205,7 @@ def clear_login_rate_limits() -> None:
     _LOGIN_ATTEMPTS.clear()
 
 
-def _check_rate_limit(email_clean: str) -> str | None:
+def _check_rate_limit(email_clean: str, lang: str = "vi") -> str | None:
     now = time.monotonic()
     rec = _LOGIN_ATTEMPTS.get(email_clean)
     if not rec:
@@ -213,6 +213,8 @@ def _check_rate_limit(email_clean: str) -> str | None:
     locked_until = float(rec.get("locked_until", 0.0))
     if now < locked_until:
         wait_s = max(1, int(round(locked_until - now)))
+        if str(lang or "vi").strip().lower() == "en":
+            return f"Account temporarily locked due to too many failed attempts. Please try again in {wait_s}s."
         return f"Tài khoản tạm khóa đăng nhập do nhập sai nhiều lần. Vui lòng thử lại sau {wait_s} giây."
     return None
 
@@ -664,13 +666,26 @@ def sign_in_with_google_profile(
     avatar_url: str = "",
     google_sub: str = "",
     db_path: Path | None = None,
+    *,
+    lang: str = "vi",
 ) -> tuple[dict[str, Any] | None, str | None]:
     """Sign in or create a distinct per-Google-account user."""
+    is_en = str(lang or "vi").strip().lower() == "en"
     target_db = _resolve_db(db_path)
     init_db(target_db)
     email_clean = str(email).strip().lower()
+    if not email_clean:
+        return None, (
+            "Please enter your Gmail address (e.g. you@\u200bgmail.com)."
+            if is_en
+            else "Vui lòng nhập địa chỉ Gmail (VD: tenban@\u200bgmail.com)."
+        )
     if not EMAIL_RE.match(email_clean):
-        return None, "Địa chỉ email Google không hợp lệ (VD: tenban@gmail.com)."
+        return None, (
+            "Invalid Google email address (e.g. you@\u200bgmail.com)."
+            if is_en
+            else "Địa chỉ email Google không hợp lệ (VD: tenban@\u200bgmail.com)."
+        )
 
     with sqlite3.connect(target_db) as conn:
         existing = None
@@ -689,7 +704,11 @@ def sign_in_with_google_profile(
             # If the account was registered with a password and has NOT linked Google OAuth sub,
             # do not allow unverified local email-only Google form to bypass password!
             if user["auth_provider"] == "password" and not google_sub and not user.get("google_sub"):
-                return None, "Email này đã đăng ký bằng mật khẩu. Vui lòng đăng nhập bằng mật khẩu ở khung Đăng nhập."
+                return None, (
+                    "This email was registered with a password. Please sign in using Email & Password."
+                    if is_en
+                    else "Email này đã đăng ký bằng mật khẩu. Vui lòng đăng nhập bằng mật khẩu ở khung Đăng nhập."
+                )
             tok = user["webhook_token"] or _new_webhook_token()
             new_avatar = avatar_url or user["avatar_url"]
             new_sub = google_sub or user["google_sub"]
@@ -873,20 +892,44 @@ def register_user(
     password: str,
     seed_sample_data: bool = False,
     db_path: Path | None = None,
+    *,
+    lang: str = "vi",
 ) -> tuple[dict[str, Any] | None, str | None]:
-    """Register a new email/password account (enters personal onboarding on first sign-in if full_name empty)."""
+    """Register a new email/password account with required full name, email format, and password length checks."""
+    is_en = str(lang or "vi").strip().lower() == "en"
     target_db = _resolve_db(db_path)
     init_db(target_db)
-    name_clean = str(full_name).strip()
-    email_clean = str(email).strip().lower()
+    name_clean = str(full_name or "").strip()
+    email_clean = str(email or "").strip().lower()
+    pw_str = str(password or "")
 
+    if not name_clean or not email_clean or not pw_str:
+        return None, (
+            "Please fill in all required fields (Full Name, Email, and Password)."
+            if is_en
+            else "Vui lòng nhập đầy đủ Họ và tên, Email và Mật khẩu."
+        )
+    if len(name_clean) < 2:
+        return None, (
+            "Full name must be at least 2 characters."
+            if is_en
+            else "Họ và tên cần tối thiểu 2 ký tự."
+        )
     if not EMAIL_RE.match(email_clean):
-        return None, "Email không đúng định dạng (VD: ban@gmail.com)."
-    if len(password) < 6:
-        return None, "Mật khẩu cần tối thiểu 6 ký tự."
+        return None, (
+            "Invalid email format (e.g. you@\u200bgmail.com)."
+            if is_en
+            else "Email không đúng định dạng (VD: ban@\u200bgmail.com)."
+        )
+    if len(pw_str) < 6:
+        return None, (
+            "Password must be at least 6 characters."
+            if is_en
+            else "Mật khẩu cần tối thiểu 6 ký tự."
+        )
 
     salt = secrets.token_hex(16)
-    pw_hash = _hash_password(password, salt)
+    pw_hash = _hash_password(pw_str, salt)
     now_iso = datetime.now().isoformat(timespec="seconds")
     tok = _new_webhook_token()
 
@@ -904,7 +947,11 @@ def register_user(
             conn.commit()
             uid = int(cur.lastrowid)
     except sqlite3.IntegrityError:
-        return None, "Email này đã được đăng ký. Vui lòng chuyển sang tab Đăng nhập."
+        return None, (
+            "This email is already registered. Please switch to the Sign In tab."
+            if is_en
+            else "Email này đã được đăng ký. Vui lòng chuyển sang tab Đăng nhập."
+        )
 
     if seed_sample_data:
         seed_user_demo_transactions(uid, db_path=target_db)
@@ -916,15 +963,28 @@ def authenticate_user(
     email: str,
     password: str,
     db_path: Path | None = None,
+    *,
+    lang: str = "vi",
 ) -> tuple[dict[str, Any] | None, str | None]:
     """Verify email/password credentials using constant-time HMAC comparison & brute-force rate limiting."""
+    is_en = str(lang or "vi").strip().lower() == "en"
     target_db = _resolve_db(db_path)
     init_db(target_db)
-    email_clean = str(email).strip().lower()
+    email_clean = str(email or "").strip().lower()
     if not email_clean or not password:
-        return None, "Vui lòng nhập đầy đủ email và mật khẩu."
+        return None, (
+            "Please enter both email and password."
+            if is_en
+            else "Vui lòng nhập đầy đủ email và mật khẩu."
+        )
+    if not EMAIL_RE.match(email_clean):
+        return None, (
+            "Invalid email format (e.g. you@\u200bgmail.com)."
+            if is_en
+            else "Email không đúng định dạng (VD: ban@\u200bgmail.com)."
+        )
 
-    lock_msg = _check_rate_limit(email_clean)
+    lock_msg = _check_rate_limit(email_clean, lang=lang)
     if lock_msg:
         return None, lock_msg
 
@@ -935,15 +995,27 @@ def authenticate_user(
         ).fetchone()
     if not row:
         _record_login_failure(email_clean)
-        return None, "Email hoặc mật khẩu không chính xác."
+        return None, (
+            "Incorrect email or password."
+            if is_en
+            else "Email hoặc mật khẩu không chính xác."
+        )
 
     uid, stored_hash, salt, _provider = row
     if not stored_hash or not salt:
-        return None, "Tài khoản này đăng nhập bằng Google. Vui lòng chọn 'Tiếp tục với Google'."
+        return None, (
+            "This account uses Google Sign-In. Please click 'Continue with Google Account'."
+            if is_en
+            else "Tài khoản này đăng nhập bằng Google. Vui lòng chọn 'Tiếp tục với Google'."
+        )
     calc_hash = _hash_password(password, salt)
     if not hmac.compare_digest(stored_hash, calc_hash):
         _record_login_failure(email_clean)
-        return None, "Email hoặc mật khẩu không chính xác."
+        return None, (
+            "Incorrect email or password."
+            if is_en
+            else "Email hoặc mật khẩu không chính xác."
+        )
 
     _record_login_success(email_clean)
     return get_user_by_id(int(uid), db_path=target_db), None

@@ -23,6 +23,7 @@ from src.data_processing import get_user_ai_config
 from ui.browser_bridge import (
     queue_session_cookie_clear,
     read_session_cookie,
+    read_ui_prefs_cookie,
     render_browser_bridge,
 )
 from ui.components import render_floating_help_chat
@@ -56,8 +57,17 @@ from ui.service_adapter import (
 )
 from ui.theme import format_vnd, inject_global_css
 
+_init_lang_pref = str(
+    st.session_state.get("lang") or read_ui_prefs_cookie().get("lang") or "vi"
+).strip().lower()
+_page_doc_title = (
+    "CapyGo · Spend smart, stay chill"
+    if _init_lang_pref == "en"
+    else "CapyGo · Chi tiêu thông thái, tâm thái thảnh thơi"
+)
+
 st.set_page_config(
-    page_title="CapyGo · Chi tiêu thông thái, tâm thái thảnh thơi",
+    page_title=_page_doc_title,
     page_icon=get_favicon_path(),
     layout="wide",
     initial_sidebar_state="expanded",
@@ -65,12 +75,15 @@ st.set_page_config(
 
 
 def _init_state() -> None:
+    ui_prefs = read_ui_prefs_cookie()
     if "theme_mode" not in st.session_state:
-        st.session_state["theme_mode"] = "light"
+        st.session_state["theme_mode"] = ui_prefs.get("theme", "light")
     if "lang" not in st.session_state:
-        st.session_state["lang"] = "vi"
+        st.session_state["lang"] = ui_prefs.get("lang", "vi")
     if "active_page" not in st.session_state:
-        st.session_state["active_page"] = "overview"
+        st.session_state["active_page"] = ui_prefs.get("page", "overview")
+    if "selected_month" not in st.session_state and ui_prefs.get("month"):
+        st.session_state["selected_month"] = ui_prefs["month"]
     if "auto_sync_enabled" not in st.session_state:
         st.session_state["auto_sync_enabled"] = True
     if "force_reload_db" not in st.session_state:
@@ -185,7 +198,6 @@ if user is not None:
 
 show_sidebar = bool(user is not None and user.get("onboarding_completed", False))
 inject_global_css(theme_mode, show_sidebar=show_sidebar)
-render_browser_bridge()
 
 if st.session_state.get("oauth_error_msg"):
     st.error(st.session_state.pop("oauth_error_msg"))
@@ -197,6 +209,7 @@ if user is None:
     render_top_header(user=None, theme_mode=theme_mode, lang=lang)
     render_google_signin_screen(theme_mode=theme_mode, lang=lang)
     render_floating_help_chat(lang=lang, api_key="", active_page="signin")
+    render_browser_bridge()
     st.stop()
 
 # ---------------------------------------------------------------------------
@@ -206,6 +219,7 @@ if not user.get("onboarding_completed", False):
     render_top_header(user=user, theme_mode=theme_mode, lang=lang)
     render_onboarding_screen(user=user, theme_mode=theme_mode, lang=lang)
     render_floating_help_chat(lang=lang, api_key="", active_page="onboarding")
+    render_browser_bridge()
     st.stop()
 
 # ---------------------------------------------------------------------------
@@ -258,9 +272,11 @@ if pending_bill_sync:
         st.session_state["selected_month"] = target_ym
     st.session_state["sb_month_selector"] = st.session_state["selected_month"]
     st.session_state["ov_period_mode"] = "all"
+    st.session_state["ov_period_mode_vi"] = "all"
+    st.session_state["ov_period_mode_en"] = "all"
     st.session_state["ov_search"] = ""
-    st.session_state.pop("ov_type_f", None)
-    st.session_state.pop("ov_cat_f", None)
+    for _fk in ("ov_type_f", "ov_type_f_vi", "ov_type_f_en", "ov_cat_f", "ov_cat_f_vi", "ov_cat_f_en"):
+        st.session_state.pop(_fk, None)
     st.session_state["ov_tx_page"] = 1
     st.session_state["highlight_bill_tx_id"] = int(pending_bill_sync["tx_id"])
 
@@ -344,10 +360,13 @@ elif st.session_state.get("pending_delete_tx_id") is not None and "id" in df.col
     else:
         st.session_state.pop("pending_delete_tx_id", None)
 
-# 5. Background 4-Second Live Sync Fragment (paused automatically while any dialog is open)
+# 5. Browser Cookie & Spellcheck Bridge (placed after state updates so theme/lang/page/month sync atomically)
+render_browser_bridge()
+
+# 6. Background 4-Second Live Sync Fragment (paused automatically while any dialog is open)
 _live_bank_sync_watcher(user["id"], lang)
 
-# 6. Bottom-Right Floating Help Widget (automatically hidden on `advisor`)
+# 7. Bottom-Right Floating Help Widget (automatically hidden on `advisor`)
 if active_page != "advisor":
     render_floating_help_chat(
         lang=lang,

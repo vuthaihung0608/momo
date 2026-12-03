@@ -22,7 +22,7 @@ from src.llm_client import (
     validate_key_provider_match,
 )
 from ui.components import render_budget_progress_card, render_section_header
-from ui.i18n import cat_label, fmt_month_label, t
+from ui.i18n import cat_label, fmt_month_label, localize_profile_field, t
 from ui.service_adapter import (
     compute_overview_metrics,
     effective_period_budget,
@@ -98,20 +98,30 @@ def render(
                 "20tr": 20_000_000,
             }
             cur_preset = next((k for k, v in preset_map.items() if abs(float(monthly_budget) - v) < 1), None)
-            picked_preset = st.pills(
+            if (
+                st.session_state.get("_synced_budget_for_pills") != int(round(monthly_budget))
+                or "settings_budget_pills" not in st.session_state
+            ):
+                st.session_state["settings_budget_pills"] = cur_preset
+                st.session_state["_synced_budget_for_pills"] = int(round(monthly_budget))
+
+            def _on_preset_pill_change() -> None:
+                chosen_p = st.session_state.get("settings_budget_pills")
+                if chosen_p in preset_map:
+                    val_num = int(preset_map[chosen_p])
+                    update_user_budget(uid, float(val_num))
+                    st.session_state["monthly_budget"] = val_num
+                    st.session_state["_synced_budget_for_pills"] = val_num
+                    st.session_state["pending_settings_budget_text"] = f"{val_num:,}".replace(",", ".")
+                    user["monthly_budget"] = float(val_num)
+                    st.toast(f"{t('budget_saved_msg', lang)} ({format_vnd(val_num)})")
+
+            st.pills(
                 "Chọn nhanh mức phổ biến" if lang == "vi" else "Quick Presets",
                 options=list(preset_map.keys()),
-                default=cur_preset,
                 key="settings_budget_pills",
+                on_change=_on_preset_pill_change,
             )
-            if picked_preset and picked_preset != cur_preset:
-                val_num = preset_map[picked_preset]
-                update_user_budget(uid, float(val_num))
-                st.session_state["monthly_budget"] = int(val_num)
-                st.session_state["pending_settings_budget_text"] = f"{val_num:,}".replace(",", ".")
-                user["monthly_budget"] = float(val_num)
-                st.toast(f"{t('budget_saved_msg', lang)} ({format_vnd(val_num)})")
-                st.rerun()
 
             with st.form("settings_free_budget_form"):
                 raw_bud = st.text_input(
@@ -138,9 +148,11 @@ def render(
                 if err_b or parsed_b is None:
                     st.error(err_b)
                 else:
-                    norm_str = f"{int(round(parsed_b)):,}".replace(",", ".")
+                    norm_int = int(round(parsed_b))
+                    norm_str = f"{norm_int:,}".replace(",", ".")
                     update_user_budget(uid, float(parsed_b))
-                    st.session_state["monthly_budget"] = int(round(parsed_b))
+                    st.session_state["monthly_budget"] = norm_int
+                    st.session_state.pop("_synced_budget_for_pills", None)
                     st.session_state["pending_settings_budget_text"] = norm_str
                     user["monthly_budget"] = float(parsed_b)
                     st.toast(f"{t('budget_saved_msg', lang)} ({format_vnd(parsed_b)})")
@@ -219,46 +231,47 @@ def render(
 
             key_ver = int(st.session_state.get("settings_ai_key_ver", 0))
             prov_idx = provider_options.index(saved_prov) if saved_prov in provider_options else 0
-            chosen_prov = st.selectbox(
-                t("ai_provider_lbl", lang),
-                options=provider_options,
-                index=prov_idx,
-                format_func=lambda k: provider_labels[k],
-                key="settings_ai_provider_select",
-            )
-            typed_key = st.text_input(
-                t("ai_key_input_lbl", lang),
-                value="",
-                type="password",
-                placeholder=(
-                    f"{t('ai_saved_prefix', lang)}: {masked_key} (nhập khóa mới nếu muốn thay đổi)"
-                    if (masked_key and lang == "vi")
-                    else (
-                        f"{t('ai_saved_prefix', lang)}: {masked_key} (enter a new key to replace)"
-                        if masked_key
-                        else ("Dán khóa AI của bạn..." if lang == "vi" else "Paste your AI API key...")
-                    )
-                ),
-                key=f"settings_ai_key_input_{key_ver}",
-            )
+            with st.form("settings_ai_conn_form", clear_on_submit=False, border=False):
+                chosen_prov = st.selectbox(
+                    t("ai_provider_lbl", lang),
+                    options=provider_options,
+                    index=prov_idx,
+                    format_func=lambda k: provider_labels[k],
+                    key=f"settings_ai_provider_select_{lang}",
+                )
+                typed_key = st.text_input(
+                    t("ai_key_input_lbl", lang),
+                    value="",
+                    type="password",
+                    placeholder=(
+                        f"{t('ai_saved_prefix', lang)}: {masked_key} (nhập khóa mới nếu muốn thay đổi)"
+                        if (masked_key and lang == "vi")
+                        else (
+                            f"{t('ai_saved_prefix', lang)}: {masked_key} (enter a new key to replace)"
+                            if masked_key
+                            else ("Dán khóa AI của bạn..." if lang == "vi" else "Paste your AI API key...")
+                        )
+                    ),
+                    key=f"settings_ai_key_input_{key_ver}",
+                )
 
-            btn_c1, btn_c2 = st.columns(2)
-            with btn_c1:
-                save_k_clicked = st.button(
-                    t("ai_key_save_btn", lang),
-                    icon=":material/key:",
-                    type="primary",
-                    width="stretch",
-                    key="settings_save_ai_key_btn",
-                )
-            with btn_c2:
-                test_k_clicked = st.button(
-                    t("ai_key_test_btn", lang),
-                    icon=":material/wifi_tethering:",
-                    type="secondary",
-                    width="stretch",
-                    key="settings_test_ai_key_btn",
-                )
+                btn_c1, btn_c2 = st.columns(2)
+                with btn_c1:
+                    save_k_clicked = st.form_submit_button(
+                        t("ai_key_save_btn", lang),
+                        icon=":material/key:",
+                        type="primary",
+                        width="stretch",
+                        key="settings_save_ai_key_btn",
+                    )
+                with btn_c2:
+                    test_k_clicked = st.form_submit_button(
+                        t("ai_key_test_btn", lang),
+                        icon=":material/wifi_tethering:",
+                        type="secondary",
+                        width="stretch",
+                        key="settings_test_ai_key_btn",
+                    )
 
             if save_k_clicked:
                 effective_key = clean_api_key(typed_key) or saved_key
@@ -372,6 +385,8 @@ def render(
                 size=56,
                 border_css=f"2px solid {p['primary']}",
             )
+            occ_disp = localize_profile_field(user.get("occupation") or "", lang) or "—"
+            goal_disp = localize_profile_field(user.get("financial_goal") or "", lang) or "—"
             st.markdown(
                 f"""
                 <div style="display:flex;align-items:center;gap:14px;margin-bottom:10px;padding:8px 10px;
@@ -379,12 +394,12 @@ def render(
                     {av_html_lg}
                     <div style="min-width:0;flex:1;">
                         <div style="font-size:0.95rem;font-weight:700;color:{p['ink']};">{html.escape(user.get('full_name') or '—')}</div>
-                        <div style="font-size:0.78rem;color:{p['muted']};margin-top:2px;">{html.escape(user.get('occupation') or '—')}</div>
+                        <div style="font-size:0.78rem;color:{p['muted']};margin-top:2px;">{html.escape(occ_disp)}</div>
                     </div>
                 </div>
                 <div style="font-size:0.84rem;color:{p['ink_secondary']};line-height:1.65;margin-bottom:10px;">
                     <div><strong>{'Thu nhập dự kiến' if lang == 'vi' else 'Monthly Income'}:</strong> <span class="ml-num">{html.escape(format_vnd(user.get('monthly_income') or 0))}</span></div>
-                    <div><strong>{'Mục tiêu ưu tiên' if lang == 'vi' else 'Primary Goal'}:</strong> {html.escape(user.get('financial_goal') or '—')}</div>
+                    <div><strong>{'Mục tiêu ưu tiên' if lang == 'vi' else 'Primary Goal'}:</strong> {html.escape(goal_disp)}</div>
                 </div>
                 """,
                 unsafe_allow_html=True,
@@ -417,6 +432,7 @@ def render(
                     st.session_state["show_logout_confirm_modal"] = False
                     st.session_state.pop("active_bill_modal_tx", None)
                     st.session_state.pop("pending_delete_tx_id", None)
+                    st.session_state["av_studio_open"] = False
                     st.session_state["show_profile_modal"] = True
                     st.rerun()
 
@@ -450,7 +466,7 @@ def render(
                     else ""
                 )
 
-                d_info, d_act = st.columns([3.4, 1.1], gap="small", vertical_alignment="center")
+                d_info, d_act = st.columns([2.55, 1.35], gap="small", vertical_alignment="center")
                 with d_info:
                     st.markdown(
                         f"""

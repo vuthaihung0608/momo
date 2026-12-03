@@ -22,6 +22,8 @@ from src.categorization import (
 )
 from src.llm_client import generate_gemini_vision, generate_universal_reply, resolve_saved_api_key
 
+MAX_QUICK_TX_AMOUNT = 100_000_000_000.0  # 100 billion VND ceiling per quick-text entry
+
 INCOME_KEYWORDS = (
     "lương", "luong", "thu nhập", "thu nhap", "nhận ", "nhan ", "trợ cấp", "tro cap",
     "freelance", "thưởng", "thuong", "hoàn tiền", "hoan tien", "cộng ", "cong ", "salary",
@@ -496,7 +498,7 @@ def _extract_quick_text_with_llm(raw_text: str, api_key: str) -> list[dict[str, 
             if not isinstance(it, dict):
                 continue
             amt = _parse_numeric_amount_safe(it.get("amount"))
-            if amt <= 0:
+            if amt <= 0 or amt > MAX_QUICK_TX_AMOUNT:
                 continue
             tx_type = "income" if str(it.get("type", "")).strip().lower() == "income" else "expense"
             desc = str(it.get("description") or "").strip()
@@ -529,6 +531,37 @@ def _extract_quick_text_with_llm(raw_text: str, api_key: str) -> list[dict[str, 
         return None
 
 
+_NEG_AMOUNT_RE = re.compile(
+    r"(?:^|[\s,;:(])[-\u2212]\s*\d+(?:[.,]\d+)?\s*"
+    r"(?:tỷ|ty|tỉ|củ|cu|triệu|trieu|tr|chai|m|nghìn|nghin|ngàn|ngan|cành|canh|k|ng|xu|lít|lit|lốp|lop|xị|xi|vnd|vnđ|đồng|dong|đ|d)?\b",
+    flags=re.IGNORECASE,
+)
+
+
+def validate_quick_text_bounds(raw_text: str, lang: str = "vi") -> str | None:
+    """Reject explicit negative amounts (e.g. `mua đồ -500k`) and amounts > 100B VND before quick-text parsing."""
+    text_clean = str(raw_text or "").strip()
+    if not text_clean:
+        return None
+    is_en = str(lang or "vi").strip().lower() == "en"
+    for clause in _split_freeform_clauses(text_clean):
+        masked = _mask_non_monetary_spans(clause)
+        if _NEG_AMOUNT_RE.search(masked):
+            return (
+                "Amount cannot be negative. Please enter a positive amount (e.g. `shopping 500k`)."
+                if is_en
+                else "Số tiền không được là số âm. Vui lòng nhập số dương (ví dụ: `mua đồ 500k`)."
+            )
+        amt, _ = _parse_amount_from_text(clause)
+        if amt is not None and amt > MAX_QUICK_TX_AMOUNT:
+            return (
+                "Amount exceeds the maximum allowed limit (100B VND per transaction)."
+                if is_en
+                else "Số tiền vượt quá giới hạn cho phép (tối đa 100 tỷ đ mỗi giao dịch)."
+            )
+    return None
+
+
 def parse_quick_text(raw_text: str, api_key: str = "", use_ai: bool = True) -> list[dict[str, Any]]:
     """Parse free-form Vietnamese financial text (slang, typos, inverted word order, multi-item sentences).
 
@@ -542,10 +575,15 @@ def parse_quick_text(raw_text: str, api_key: str = "", use_ai: bool = True) -> l
 
     # Always compute deterministic NLU result first (fast <2ms baseline & cross-check)
     local_results: list[dict[str, Any]] = []
+    valid_clauses: list[str] = []
     for clause in _split_freeform_clauses(text_clean):
-        amt, remainder = _parse_amount_from_text(clause)
-        if amt is None or amt <= 0:
+        masked_clause = _mask_non_monetary_spans(clause)
+        if _NEG_AMOUNT_RE.search(masked_clause):
             continue
+        amt, remainder = _parse_amount_from_text(clause)
+        if amt is None or amt <= 0 or amt > MAX_QUICK_TX_AMOUNT:
+            continue
+        valid_clauses.append(clause)
         tx_type = _infer_semantic_direction(clause)
         tx_date = _detect_date_from_text(clause)
         desc_clean = _condense_core_description(remainder, tx_type)
@@ -567,9 +605,12 @@ def parse_quick_text(raw_text: str, api_key: str = "", use_ai: bool = True) -> l
             }
         )
 
+    if not valid_clauses:
+        return []
+
     # Tier 1 LLM Semantic Extraction when API key is configured
     if use_ai and resolve_saved_api_key(api_key):
-        llm_results = _extract_quick_text_with_llm(text_clean, api_key=api_key)
+        llm_results = _extract_quick_text_with_llm("\n".join(valid_clauses), api_key=api_key)
         if llm_results:
             return llm_results
 
@@ -580,6 +621,8 @@ def parse_bank_notification(
     raw_alert: str,
     monthly_budget: float = 9_500_000,
     api_key: str = "",
+    *,
+    lang: str = "vi",
 ) -> dict[str, Any] | None:
     """Parse a Vietnamese bank/e-wallet notification and run AI analysis on transfer content (memo)."""
     text = str(raw_alert).strip()
@@ -701,40 +744,100 @@ def parse_bank_notification(
     budget_pct = (amount / monthly_budget * 100.0) if monthly_budget > 0 else 0.0
     memo_low = memo.lower()
 
+    is_en = str(lang or "vi").strip().lower() == "en"
+    cat_vi_map = {
+        "Food": "Ăn uống",
+        "Shopping": "Mua sắm",
+        "Transport": "Di chuyển",
+        "Bills": "Hóa đơn",
+        "Entertainment": "Giải trí",
+        "Other": "Khác",
+        "Income": "Thu nhập",
+    }
+    cat_en_map = {
+        "Food": "Food & Dining",
+        "Shopping": "Shopping",
+        "Transport": "Transport",
+        "Bills": "Bills & Rent",
+        "Entertainment": "Entertainment",
+        "Other": "Other",
+        "Income": "Income",
+    }
+    cat_disp = cat_en_map.get(cat, cat) if is_en else cat_vi_map.get(cat, cat)
+
     # Intent tagging
     if tx_type == "income":
         if any(k in memo_low for k in ("luong", "lương", "salary", "thuc tap")):
-            intent_tag = "Thu nhập định kỳ (Lương / Thực tập)"
-            advice = "Nên trích ngay 20% vào quỹ dự phòng trước khi chi tiêu trong tháng."
+            intent_tag = "Recurring income (Salary / Internship)" if is_en else "Thu nhập định kỳ (Lương / Thực tập)"
+            advice = (
+                "Consider setting aside 20% into your emergency fund first."
+                if is_en
+                else "Nên trích ngay 20% vào quỹ dự phòng trước khi chi tiêu trong tháng."
+            )
         elif any(k in memo_low for k in ("hoan tien", "hoàn tiền", "refund")):
-            intent_tag = "Hoàn tiền đơn hàng"
-            advice = "Khoản hoàn tiền đã giúp bù đắp lại ngân sách chi tiêu."
+            intent_tag = "Order refund" if is_en else "Hoàn tiền đơn hàng"
+            advice = (
+                "Refund recorded — helps offset your monthly spending budget."
+                if is_en
+                else "Khoản hoàn tiền đã giúp bù đắp lại ngân sách chi tiêu."
+            )
         else:
-            intent_tag = "Chuyển khoản nhận tiền"
-            advice = "Ghi nhận nguồn thu bổ sung — dòng tiền tích lũy tăng tích cực."
+            intent_tag = "Incoming bank transfer" if is_en else "Chuyển khoản nhận tiền"
+            advice = (
+                "Additional income logged — net cashflow improved."
+                if is_en
+                else "Ghi nhận nguồn thu bổ sung — dòng tiền tích lũy tăng tích cực."
+            )
     else:
         if any(k in memo_low for k in ("chia tien", "chia tiền", "campuchia", "nhom", "nhóm")):
-            intent_tag = "Chia tiền ăn uống / sinh hoạt nhóm"
-            advice = "Giao dịch nhóm dễ phát sinh lặp lại cuối tuần — cân nhắc đặt hạn mức đi chơi mỗi tuần."
+            intent_tag = "Group dining / shared bill" if is_en else "Chia tiền ăn uống / sinh hoạt nhóm"
+            advice = (
+                "Group outings add up quickly on weekends — consider a weekly cap."
+                if is_en
+                else "Giao dịch nhóm dễ phát sinh lặp lại cuối tuần — cân nhắc đặt hạn mức đi chơi mỗi tuần."
+            )
         elif any(k in memo_low for k in ("phong tro", "phòng trọ", "thue nha", "thuê nhà", "dien nuoc", "điện nước")):
-            intent_tag = "Thanh toán hóa đơn cố định định kỳ"
-            advice = "Khoản cố định thiết yếu — CapyGo sẽ tự động đưa vào lịch dự báo chi phí tháng sau."
+            intent_tag = "Recurring rent / utility bill" if is_en else "Thanh toán hóa đơn cố định định kỳ"
+            advice = (
+                "Essential fixed bill — automatically factored into next month's forecast."
+                if is_en
+                else "Khoản cố định thiết yếu — CapyGo sẽ tự động đưa vào lịch dự báo chi phí tháng sau."
+            )
         elif any(k in memo_low for k in ("shopee", "tiktok", "lazada", "tiki", "don hang", "đơn hàng")):
-            intent_tag = "Mua sắm thương mại điện tử"
-            advice = "Kiểm tra lại xem món đồ nằm trong kế hoạch hay mua theo cảm hứng flash-sale."
+            intent_tag = "E-commerce shopping" if is_en else "Mua sắm thương mại điện tử"
+            advice = (
+                "Double-check whether this was planned or an impulse flash-sale purchase."
+                if is_en
+                else "Kiểm tra lại xem món đồ nằm trong kế hoạch hay mua theo cảm hứng flash-sale."
+            )
         elif any(k in memo_low for k in ("tra no", "trả nợ", "vay", "muon", "mượn")):
-            intent_tag = "Chuyển khoản vay / trả nợ cá nhân"
-            advice = "Ghi chú rõ người nhận để tránh nhầm lẫn vào chi tiêu tiêu dùng hàng tháng."
+            intent_tag = "Personal loan / repayment transfer" if is_en else "Chuyển khoản vay / trả nợ cá nhân"
+            advice = (
+                "Keep a clear recipient note to separate debt repayment from regular consumption."
+                if is_en
+                else "Ghi chú rõ người nhận để tránh nhầm lẫn vào chi tiêu tiêu dùng hàng tháng."
+            )
         else:
-            intent_tag = f"Thanh toán trực tuyến ({cat})"
-            advice = "Đã phân loại tự động và cập nhật vào dòng tiền tháng hiện tại."
+            intent_tag = f"Online payment ({cat_disp})" if is_en else f"Thanh toán trực tuyến ({cat_disp})"
+            advice = (
+                "Auto-categorized and applied to your current period cashflow."
+                if is_en
+                else "Đã phân loại tự động và cập nhật vào dòng tiền tháng hiện tại."
+            )
 
     risk_flag = ""
     if tx_type == "expense" and budget_pct >= 25.0:
-        risk_flag = f" Cảnh báo: Giao dịch đơn lẻ này chiếm tới {budget_pct:.1f}% ngân sách cả tháng!"
+        risk_flag = (
+            f" Warning: This single transaction uses {budget_pct:.1f}% of your monthly budget!"
+            if is_en
+            else f" Cảnh báo: Giao dịch đơn lẻ này chiếm tới {budget_pct:.1f}% ngân sách cả tháng!"
+        )
 
     ai_analysis = (
-        f"**Ngân hàng / Ví:** {bank_name} · **Ngữ cảnh:** {intent_tag}. "
+        f"**Bank / Wallet:** {bank_name} · **Context:** {intent_tag}. "
+        f"Impact ~{budget_pct:.1f}% of monthly budget.{risk_flag} **Tip:** {advice}"
+        if is_en
+        else f"**Ngân hàng / Ví:** {bank_name} · **Ngữ cảnh:** {intent_tag}. "
         f"Tác động ~{budget_pct:.1f}% ngân sách tháng.{risk_flag} **Gợi ý:** {advice}"
     )
 
@@ -861,6 +964,65 @@ def parse_budget_input(raw_text: str, lang: str = "vi") -> tuple[float | None, s
             "Ngân sách tối đa là 10.000.000.000 đ (10 tỷ đ) / tháng."
             if lang == "vi"
             else "Maximum monthly budget is 10,000,000,000 đ."
+        )
+    return float(round(val)), None
+
+
+def parse_strict_vnd_input(
+    raw_text: Any,
+    *,
+    min_val: float = 0.0,
+    max_val: float = 10_000_000_000.0,
+    lang: str = "vi",
+    label_vi: str = "Số tiền",
+    label_en: str = "Amount",
+) -> tuple[float | None, str | None]:
+    """Parse numeric or shorthand VND input strictly (rejects empty, 'abc', negative, or out-of-range)."""
+    is_en = str(lang or "vi").strip().lower() == "en"
+    lbl = label_en if is_en else label_vi
+    s = str(raw_text if raw_text is not None else "").strip()
+    if not s:
+        return None, (
+            f"Please enter {lbl.lower()}."
+            if is_en
+            else f"Vui lòng nhập {lbl.lower()}."
+        )
+    if s.startswith("-") or s.startswith("\u2212") or re.search(r"(?:^|\s)[-\u2212]\s*\d", s):
+        min_fmt = f"{int(round(min_val)):,}" if is_en else f"{int(round(min_val)):,}".replace(",", ".")
+        max_fmt = f"{int(round(max_val)):,}" if is_en else f"{int(round(max_val)):,}".replace(",", ".")
+        return None, (
+            f"{lbl} must be between {min_fmt} and {max_fmt} VND."
+            if is_en
+            else f"{lbl} phải từ {min_fmt} đ đến {max_fmt} đ."
+        )
+
+    compact_digits = re.sub(r"\s+", "", s)
+    if re.fullmatch(r"\+?0+", compact_digits):
+        val, rem = 0.0, ""
+    elif re.fullmatch(r"\+?\d{1,13}", compact_digits):
+        val, rem = float(int(compact_digits.lstrip("+"))), ""
+    elif re.fullmatch(r"\+?\d{1,3}(?:[.,]\d{3})+", compact_digits):
+        digits_only = re.sub(r"[.,]", "", compact_digits.lstrip("+"))
+        val, rem = float(int(digits_only)), ""
+    else:
+        val, rem = _parse_amount_from_text(s)
+
+    rem_clean = re.sub(r"\b(?:vnd|vnđ|đồng|dong|đ|d|tháng|thang|month|mo|/)\b", "", str(rem or ""), flags=re.IGNORECASE)
+    rem_clean = re.sub(r"[\s.,:/\-]+", "", rem_clean)
+    if val is None or rem_clean:
+        return None, (
+            f"Invalid {lbl.lower()} format. Enter numbers or shorthand (e.g. 500,000, 500k, 10tr)."
+            if is_en
+            else f"{lbl} không đúng định dạng. Vui lòng nhập số hợp lệ (VD: 500.000, 500k, 10tr)."
+        )
+
+    if val < min_val or val > max_val:
+        min_fmt = f"{int(round(min_val)):,}" if is_en else f"{int(round(min_val)):,}".replace(",", ".")
+        max_fmt = f"{int(round(max_val)):,}" if is_en else f"{int(round(max_val)):,}".replace(",", ".")
+        return None, (
+            f"{lbl} must be between {min_fmt} and {max_fmt} VND."
+            if is_en
+            else f"{lbl} phải từ {min_fmt} đ đến {max_fmt} đ."
         )
     return float(round(val)), None
 

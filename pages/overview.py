@@ -15,7 +15,7 @@ from ui.components import (
     render_kpi_card,
     render_section_header,
 )
-from ui.i18n import cat_label, fmt_month_label, t
+from ui.i18n import cat_label, fmt_count_unit, fmt_month_label, localize_profile_field, t
 from ui.icons import icon_svg
 from ui.layout import open_quick_capture_modal
 from ui.service_adapter import (
@@ -267,7 +267,8 @@ def render(
 
     h_left, h_btn = st.columns([3.5, 1.0], vertical_alignment="center")
     with h_left:
-        goal_hint = (user or {}).get("financial_goal", "")
+        raw_goal = (user or {}).get("financial_goal", "")
+        goal_hint = localize_profile_field(raw_goal, lang)
         sub_txt = (
             f"{t('ov_sub', lang)} · {user_name}"
             + (f" ({goal_hint})" if goal_hint else "")
@@ -308,30 +309,32 @@ def render(
                 if lang == "vi"
                 else "No transactions yet. Click **+ Quick Log** to enter natural notes, scan a receipt, or connect bank alert emails!"
             )
-            if st.button(
+            st.button(
                 t("quick_capture_cta", lang),
                 type="primary",
                 key="ov_empty_quick_capture_btn",
-            ):
-                open_quick_capture_modal("quick")
-                st.rerun()
+                on_click=open_quick_capture_modal,
+                args=("quick",),
+            )
         return
 
     cur_df = filter_by_month(df, selected_month)
     inc_delta = metrics["income_delta_pct"]
     exp_delta = metrics["expense_delta_pct"]
 
+    inc_cnt = len(cur_df[cur_df["type"] == "income"])
+    exp_cnt = len(cur_df[cur_df["type"] == "expense"])
     inc_pill = (
         f"{inc_delta:+.1f}% {t('vs_prev', lang)}"
         if inc_delta is not None
-        else f"{len(cur_df[cur_df['type']=='income'])} {t('income_opt', lang).lower()}"
+        else fmt_count_unit(inc_cnt, "khoản thu", "income", "incomes", lang=lang)
     )
     inc_variant = "success" if (inc_delta is None or inc_delta >= 0) else "warning"
 
     exp_pill = (
         f"{exp_delta:+.1f}% {t('vs_prev', lang)}"
         if exp_delta is not None
-        else f"{len(cur_df[cur_df['type']=='expense'])} {t('expense_opt', lang).lower()}"
+        else fmt_count_unit(exp_cnt, "khoản chi", "expense", "expenses", lang=lang)
     )
     exp_variant = (
         "danger"
@@ -364,7 +367,7 @@ def render(
             icon_bg=p["danger_soft"],
             pill_text=exp_pill,
             pill_variant=exp_variant,
-            footer_note=f"{t('ml_tagged', lang)}: {metrics['auto_cat_count']} {t('rows_unit', lang)}",
+            footer_note=f"{t('ml_tagged', lang)}: {fmt_count_unit(metrics['auto_cat_count'], 'giao dịch', 'transaction', 'transactions', lang=lang)}",
             sparkline="down",
         )
     with k3:
@@ -376,7 +379,7 @@ def render(
             icon_bg=p["primary_soft"],
             pill_text=net_pill,
             pill_variant=net_variant,
-            footer_note=f"{t('net_period', lang)}: {format_vnd(metrics['net_balance'], show_sign=True, compact=True)}",
+            footer_note=f"{t('net_period', lang)}: {format_vnd(metrics['net_balance'], show_sign=True, compact=True, lang=lang)}",
             sparkline="up" if metrics["net_balance"] >= 0 else "down",
         )
     with k4:
@@ -412,20 +415,33 @@ def render(
     with c_left:
         with st.container(border=True):
             render_section_header(t("chart_cf_title", lang), t("chart_cf_sub", lang), icon_name="trending_up", theme_mode=theme_mode)
-            mode_opts = [t("mode_balance", lang), t("mode_inc_exp", lang)]
-            if st.session_state.get("ov_cf_mode") not in mode_opts:
-                st.session_state["ov_cf_mode"] = mode_opts[0]
+            cf_codes = ["balance", "inc_exp"]
+            cf_key = f"ov_cf_mode_{lang}"
+            cur_cf_canon = st.session_state.get("ov_cf_mode_code", "balance")
+            if cur_cf_canon not in cf_codes:
+                cur_cf_canon = "balance"
+            if cf_key not in st.session_state or st.session_state.get(cf_key) not in cf_codes:
+                st.session_state[cf_key] = cur_cf_canon
+
+            def _sync_cf_mode() -> None:
+                val = st.session_state.get(cf_key)
+                if val in cf_codes:
+                    st.session_state["ov_cf_mode_code"] = val
+
             chart_mode = (
                 st.segmented_control(
                     "cf_mode",
-                    options=mode_opts,
+                    options=cf_codes,
+                    format_func=lambda m: t("mode_inc_exp", lang) if m == "inc_exp" else t("mode_balance", lang),
                     label_visibility="collapsed",
-                    key="ov_cf_mode",
+                    key=cf_key,
+                    on_change=_sync_cf_mode,
                 )
-                or mode_opts[0]
+                or cur_cf_canon
             )
+            st.session_state["ov_cf_mode_code"] = chart_mode
 
-            if chart_mode == t("mode_inc_exp", lang):
+            if chart_mode == "inc_exp":
                 if selected_month in ("ALL", "LAST3"):
                     grouped = (
                         cur_df.groupby(["year_month", "type"], as_index=False)["amount"]
@@ -475,7 +491,7 @@ def render(
                 )
                 fig_cf.update_layout(barmode="group", bargap=0.28)
                 apply_plotly_theme(fig_cf, height=275, show_legend=True, theme_mode=theme_mode)
-                apply_vnd_axis(fig_cf, list(inc_s) + list(exp_s), axis="y")
+                apply_vnd_axis(fig_cf, list(inc_s) + list(exp_s), axis="y", lang=lang)
                 st.plotly_chart(fig_cf, theme=None, config={"displayModeBar": False})
             else:
                 daily = cur_df.groupby("date", as_index=False)["signed_amount"].sum().sort_values("date")
@@ -506,7 +522,7 @@ def render(
                 )
                 apply_plotly_theme(fig_bal, height=275, show_legend=False, theme_mode=theme_mode)
                 apply_date_axis(fig_bal, daily["date"])
-                apply_vnd_axis(fig_bal, daily["balance"], axis="y")
+                apply_vnd_axis(fig_bal, daily["balance"], axis="y", lang=lang)
                 st.plotly_chart(fig_bal, theme=None, config={"displayModeBar": False})
 
     with c_right:
@@ -544,17 +560,29 @@ def render(
         if "ov_period_mode" not in st.session_state or st.session_state.get("ov_period_mode") not in mode_codes:
             st.session_state["ov_period_mode"] = "all"
 
-        p_mode_col, p_pick_col = st.columns([1.85, 2.15], vertical_alignment="bottom")
+        pm_key = f"ov_period_mode_{lang}"
+        if pm_key not in st.session_state or st.session_state.get(pm_key) not in mode_codes:
+            st.session_state[pm_key] = st.session_state["ov_period_mode"]
+
+        def _sync_period_mode() -> None:
+            val = st.session_state.get(pm_key)
+            if val in mode_codes:
+                st.session_state["ov_period_mode"] = val
+                st.session_state["ov_tx_page"] = 1
+
+        p_mode_col, p_pick_col = st.columns([2.05, 1.95], vertical_alignment="bottom")
         with p_mode_col:
             period_mode = (
                 st.segmented_control(
                     t("period_mode_lbl", lang),
                     options=mode_codes,
                     format_func=lambda m: mode_label_map[m],
-                    key="ov_period_mode",
+                    key=pm_key,
+                    on_change=_sync_period_mode,
                 )
-                or "all"
+                or st.session_state["ov_period_mode"]
             )
+            st.session_state["ov_period_mode"] = period_mode
 
         target_period_val: object = None
         totals_label = f"{t('totals_all_prefix', lang)} ({period_label})"
@@ -571,17 +599,35 @@ def render(
                 day_fmt = format_date_full(picked_day)
                 totals_label = f"{t('totals_day_prefix', lang)} {day_fmt}"
             elif period_mode == "month":
-                p_m1, p_m2 = st.columns(2)
+                p_m1, p_m2 = st.columns([1.18, 0.92])
                 default_mo = int(selected_month.split("-")[1]) if "-" in selected_month else latest_tx_dt.month
                 default_yr = int(selected_month.split("-")[0]) if "-" in selected_month else latest_tx_dt.year
+                if st.session_state.get("ov_picked_mo") not in range(1, 13):
+                    st.session_state["ov_picked_mo"] = min(max(default_mo, 1), 12)
+                mo_key = f"ov_pick_month_num_{lang}"
+                if st.session_state.get(mo_key) not in range(1, 13):
+                    st.session_state[mo_key] = st.session_state["ov_picked_mo"]
+
+                def _sync_picked_mo() -> None:
+                    v_mo = st.session_state.get(mo_key)
+                    if v_mo in range(1, 13):
+                        st.session_state["ov_picked_mo"] = int(v_mo)
+                        st.session_state["ov_tx_page"] = 1
+
+                en_mo_short = {
+                    1: "Jan (01)", 2: "Feb (02)", 3: "Mar (03)", 4: "Apr (04)",
+                    5: "May (05)", 6: "Jun (06)", 7: "Jul (07)", 8: "Aug (08)",
+                    9: "Sep (09)", 10: "Oct (10)", 11: "Nov (11)", 12: "Dec (12)",
+                }
                 with p_m1:
                     picked_mo = st.selectbox(
                         t("pick_month_lbl", lang),
                         options=list(range(1, 13)),
-                        index=min(max(default_mo - 1, 0), 11),
-                        format_func=lambda m: f"Tháng {m:02d}" if lang == "vi" else f"Month {m:02d}",
-                        key="ov_pick_month_num",
+                        format_func=lambda m: f"Thg {m:02d}" if lang == "vi" else en_mo_short.get(m, f"M{m:02d}"),
+                        key=mo_key,
+                        on_change=_sync_picked_mo,
                     )
+                    st.session_state["ov_picked_mo"] = int(picked_mo)
                 with p_m2:
                     yr_idx = all_years.index(default_yr) if default_yr in all_years else 0
                     picked_yr = st.selectbox(
@@ -614,7 +660,7 @@ def render(
         with f1:
             search_q = st.text_input(
                 t("search_tx", lang),
-                placeholder="Highlands, Shopee, MBBank, Xăng...",
+                placeholder=t("search_tx_ph", lang),
                 key="ov_search",
             )
         with f2:
@@ -626,20 +672,43 @@ def render(
             }
             if st.session_state.get("ov_type_f") not in type_codes:
                 st.session_state["ov_type_f"] = "ALL"
+            tf_key = f"ov_type_f_{lang}"
+            if st.session_state.get(tf_key) not in type_codes:
+                st.session_state[tf_key] = st.session_state["ov_type_f"]
+
+            def _sync_type_f() -> None:
+                st.session_state["ov_type_f"] = st.session_state.get(tf_key, "ALL")
+                st.session_state["ov_tx_page"] = 1
+
             type_f = st.selectbox(
                 t("filter_type", lang),
                 options=type_codes,
                 format_func=lambda k: type_label_map[k],
-                key="ov_type_f",
+                key=tf_key,
+                on_change=_sync_type_f,
             )
+            st.session_state["ov_type_f"] = type_f
         with f3:
             avail_cats = sorted(df["category"].dropna().unique().tolist())
+            cat_opts = ["ALL"] + avail_cats
+            if st.session_state.get("ov_cat_f") not in cat_opts:
+                st.session_state["ov_cat_f"] = "ALL"
+            cf_cat_key = f"ov_cat_f_{lang}"
+            if st.session_state.get(cf_cat_key) not in cat_opts:
+                st.session_state[cf_cat_key] = st.session_state["ov_cat_f"]
+
+            def _sync_cat_f() -> None:
+                st.session_state["ov_cat_f"] = st.session_state.get(cf_cat_key, "ALL")
+                st.session_state["ov_tx_page"] = 1
+
             cat_f = st.selectbox(
                 t("filter_cat", lang),
-                options=["ALL"] + avail_cats,
+                options=cat_opts,
                 format_func=lambda c: t("all_opt", lang) if c == "ALL" else cat_label(c, lang),
-                key="ov_cat_f",
+                key=cf_cat_key,
+                on_change=_sync_cat_f,
             )
+            st.session_state["ov_cat_f"] = cat_f
 
         period_base_df = filter_transactions_by_period(
             df,
@@ -649,9 +718,10 @@ def render(
         )
         filtered = period_base_df.copy()
         if search_q.strip():
-            mask = filtered["description"].str.contains(search_q.strip(), case=False, na=False)
+            q_lit = search_q.strip()
+            mask = filtered["description"].astype(str).str.contains(q_lit, case=False, na=False, regex=False)
             if "transfer_memo" in filtered.columns:
-                mask = mask | filtered["transfer_memo"].astype(str).str.contains(search_q.strip(), case=False, na=False)
+                mask = mask | filtered["transfer_memo"].astype(str).str.contains(q_lit, case=False, na=False, regex=False)
             filtered = filtered.loc[mask]
         if type_f == "expense":
             filtered = filtered.loc[filtered["type"] == "expense"]
@@ -752,14 +822,14 @@ def render(
                 )
                 rows_html_parts.append(
                     f"<tr{tr_style}>"
-                    f"<td class='ml-num' style='white-space:nowrap;color:{p['muted']};font-size:0.79rem;'>{dt_s}</td>"
-                    f"<td style='font-weight:500;color:{p['ink']};'>{desc_s}</td>"
-                    f"<td><span class='ml-pill ml-pill-{src_pill}'>{src_s}</span></td>"
+                    f"<td class='ml-num' style='white-space:nowrap;color:{p['muted']};font-size:0.78rem;'>{dt_s}</td>"
+                    f"<td style='font-weight:500;color:{p['ink']};max-width:190px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;' title='{desc_s}'>{desc_s}</td>"
+                    f"<td style='white-space:nowrap;'><span class='ml-pill ml-pill-{src_pill}'>{src_s}</span></td>"
                     f"<td style='white-space:nowrap;'><span class='ml-cat-dot' style='background:{cat_dot_col};'></span>{cat_s}</td>"
-                    f"<td style='color:{p['muted']};font-size:0.78rem;'>{memo_s}</td>"
+                    f"<td style='color:{p['muted']};font-size:0.77rem;max-width:195px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;' title='{html.escape(memo_raw)}'>{memo_s}</td>"
                     f"<td style='text-align:center;white-space:nowrap;'>{bill_cell_html}</td>"
                     f"<td class='ml-num' style='text-align:right;font-weight:600;white-space:nowrap;color:{amt_col};'>{amt_s}</td>"
-                    f"<td style='text-align:center;width:36px;padding-left:4px;padding-right:10px;'>{del_cell_html}</td>"
+                    f"<td style='text-align:center;width:32px;padding-left:4px;padding-right:8px;'>{del_cell_html}</td>"
                     f"</tr>"
                 )
 
@@ -767,30 +837,15 @@ def render(
         h_desc = "Mô tả" if lang == "vi" else "Description"
         h_src = "Nguồn" if lang == "vi" else "Channel"
         h_cat = "Danh mục" if lang == "vi" else "Category"
-        h_memo = "Nội dung chuyển khoản / Ghi chú" if lang == "vi" else "Memo"
+        h_memo = "Nội dung CK / Ghi chú" if lang == "vi" else "Memo"
         h_bill = html.escape(t("bill_col_hdr", lang))
         h_amt = "Số tiền" if lang == "vi" else "Amount"
-
-        tfoot_html = (
-            f"<tfoot><tr>"
-            f"<td colspan='3'>{html.escape(totals_label)} · <span class='ml-num'>{totals['tx_count']} {html.escape(t('tx_short', lang))}</span></td>"
-            f"<td colspan='2' class='ml-num'>"
-            f"<span style='color:{p['success']};'>{html.escape(t('sum_income_lbl', lang))}: {html.escape(sum_inc_str)}</span>"
-            f"&nbsp;&nbsp;|&nbsp;&nbsp;"
-            f"<span style='color:{p['danger']};'>{html.escape(t('sum_expense_lbl', lang))}: {html.escape(sum_exp_str)}</span>"
-            f"</td>"
-            f"<td style='text-align:right;color:{p['muted']};font-size:0.76rem;'>{html.escape(t('sum_net_lbl', lang))}:</td>"
-            f"<td class='ml-num' style='text-align:right;color:{net_col};'>{html.escape(sum_net_str)}</td>"
-            f"<td></td>"
-            f"</tr></tfoot>"
-        )
 
         table_html = (
             f"<div class='ml-tx-table-wrap'><table class='ml-tx-table'>"
             f"<thead><tr><th>{h_date}</th><th>{h_desc}</th><th>{h_src}</th><th>{h_cat}</th><th>{h_memo}</th>"
-            f"<th style='text-align:center;'>{h_bill}</th><th style='text-align:right;'>{h_amt}</th><th style='width:36px;'></th></tr></thead>"
+            f"<th style='text-align:center;'>{h_bill}</th><th style='text-align:right;'>{h_amt}</th><th style='width:32px;'></th></tr></thead>"
             f"<tbody>{''.join(rows_html_parts)}</tbody>"
-            f"{tfoot_html}"
             f"</table></div>"
         )
         st.markdown(table_html, unsafe_allow_html=True)
@@ -800,7 +855,7 @@ def render(
             <div class="ml-totals-bar">
                 <div style="font-size:0.84rem;font-weight:700;color:{p['ink']};">
                     {html.escape(totals_label)}
-                    <span class="ml-pill ml-pill-neutral" style="margin-left:6px;">{totals['tx_count']} {html.escape(t('tx_short', lang))}</span>
+                    <span class="ml-pill ml-pill-neutral" style="margin-left:6px;">{html.escape(fmt_count_unit(totals['tx_count'], 'giao dịch', 'transaction', 'transactions', lang=lang))}</span>
                 </div>
                 <div class="ml-num" style="display:flex;flex-wrap:wrap;gap:16px;align-items:center;font-size:0.85rem;">
                     <span><strong style="color:{p['muted']};font-weight:600;">{html.escape(t('sum_income_lbl', lang))}:</strong> <strong style="color:{p['success']};">{html.escape(sum_inc_str)}</strong></span>
@@ -827,7 +882,7 @@ def render(
                 st.markdown(
                     f"<div style='text-align:center;font-size:0.79rem;color:{p['muted']};'>"
                     f"{'Trang' if lang == 'vi' else 'Page'} <strong>{cur_page} / {total_pages}</strong> "
-                    f"({start_idx + 1}–{min(start_idx + TX_PAGE_SIZE, total_rows)} / {total_rows} {html.escape(t('tx_short', lang))})"
+                    f"({start_idx + 1}–{min(start_idx + TX_PAGE_SIZE, total_rows)} / {html.escape(fmt_count_unit(total_rows, 'giao dịch', 'transaction', 'transactions', lang=lang))})"
                     f"</div>",
                     unsafe_allow_html=True,
                 )

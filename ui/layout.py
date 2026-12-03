@@ -6,6 +6,7 @@ from datetime import date
 import hashlib
 import html
 import os
+import re
 import secrets
 
 import pandas as pd
@@ -41,6 +42,8 @@ from src.capture import (
     parse_bank_notification,
     parse_bill_image,
     parse_quick_text,
+    parse_strict_vnd_input,
+    validate_quick_text_bounds,
 )
 from src.data_processing import (
     get_email_sync_config,
@@ -71,7 +74,7 @@ from ui.browser_bridge import (
     remove_recent_account_entry,
     upsert_recent_account_entry,
 )
-from ui.i18n import cat_label, fmt_month_label, t
+from ui.i18n import cat_label, fmt_month_label, localize_profile_field, t
 from ui.icons import brand_logo_svg, capygo_logo_html, google_logo_svg, icon_svg
 from ui.theme import EXPENSE_CATEGORIES, format_relative_time_vi, format_vnd, get_palette
 
@@ -238,6 +241,7 @@ def _dismiss_bank_preview_modal() -> None:
 
 def _dismiss_profile_modal() -> None:
     st.session_state["show_profile_modal"] = False
+    st.session_state["av_studio_open"] = False
 
 
 def _dismiss_logout_confirm_modal() -> None:
@@ -495,13 +499,7 @@ def _fmt_preview_ts(ts: str, fallback_date: str = "") -> str:
     return raw
 
 
-@st.dialog(
-    "Xem trước & Chọn giao dịch đồng bộ ngân hàng",
-    width="large",
-    icon=":material/fact_check:",
-    on_dismiss=_dismiss_bank_preview_modal,
-)
-def render_bank_sync_preview_modal(user: dict, theme_mode: str, lang: str) -> None:
+def _bank_sync_preview_modal_body(user: dict, theme_mode: str, lang: str) -> None:
     """Step 2 Interactive Preview Modal: Select/Deselect newly scanned or previously deleted bank transactions."""
     p = get_palette(theme_mode)
     preview_data = st.session_state.get("bank_sync_preview") or {}
@@ -736,12 +734,38 @@ def render_bank_sync_preview_modal(user: dict, theme_mode: str, lang: str) -> No
             st.rerun()
 
 
+@st.dialog(
+    "Xem trước & Chọn giao dịch đồng bộ ngân hàng",
+    width="large",
+    icon=":material/fact_check:",
+    on_dismiss=_dismiss_bank_preview_modal,
+)
+def _render_bank_sync_preview_modal_vi(user: dict, theme_mode: str, lang: str) -> None:
+    _bank_sync_preview_modal_body(user, theme_mode, lang)
+
+
+@st.dialog(
+    "Preview & Import Bank Transactions",
+    width="large",
+    icon=":material/fact_check:",
+    on_dismiss=_dismiss_bank_preview_modal,
+)
+def _render_bank_sync_preview_modal_en(user: dict, theme_mode: str, lang: str) -> None:
+    _bank_sync_preview_modal_body(user, theme_mode, lang)
+
+
+def render_bank_sync_preview_modal(user: dict, theme_mode: str, lang: str) -> None:
+    if str(lang or "vi").strip().lower() == "en":
+        _render_bank_sync_preview_modal_en(user, theme_mode, lang)
+    else:
+        _render_bank_sync_preview_modal_vi(user, theme_mode, lang)
+
+
 # Keep underscore alias for backward compatibility with any external imports
 _render_bank_sync_preview_modal = render_bank_sync_preview_modal
 
 
-@st.dialog("Hồ sơ cá nhân", width="large", on_dismiss=_dismiss_profile_modal)
-def open_profile_dialog(user: dict, lang: str = "vi") -> None:
+def _profile_dialog_body(user: dict, lang: str = "vi") -> None:
     """Allow signed-in users to edit their Avatar (upload + square crop + presets) and personal financial profile."""
     theme_mode = str(st.session_state.get("theme_mode", "light"))
     p = get_palette(theme_mode)
@@ -827,6 +851,7 @@ def open_profile_dialog(user: dict, lang: str = "vi") -> None:
                 up_file = st.file_uploader(
                     t("av_upload_lbl", lang),
                     type=["png", "jpg", "jpeg", "webp"],
+                    max_upload_size=2,
                     key="prof_av_file_uploader",
                 )
                 if up_file is not None:
@@ -947,35 +972,31 @@ def open_profile_dialog(user: dict, lang: str = "vi") -> None:
                                     st.toast(t("av_saved_toast", lang), icon=":material/check_circle:")
                                     st.rerun()
 
-    occ_opts = OCCUPATION_OPTIONS.get(lang, OCCUPATION_OPTIONS["vi"])
-    goal_opts = GOAL_OPTIONS.get(lang, GOAL_OPTIONS["vi"])
+    occ_opts = list(OCCUPATION_OPTIONS.get(lang, OCCUPATION_OPTIONS["vi"]))
+    goal_opts = list(GOAL_OPTIONS.get(lang, GOAL_OPTIONS["vi"]))
 
-    cur_occ = user.get("occupation") or occ_opts[0]
+    cur_occ = localize_profile_field(user.get("occupation") or "", lang) or occ_opts[0]
     if cur_occ not in occ_opts:
         occ_opts = [cur_occ] + occ_opts
-    cur_goal = user.get("financial_goal") or goal_opts[0]
+    cur_goal = localize_profile_field(user.get("financial_goal") or "", lang) or goal_opts[0]
     if cur_goal not in goal_opts:
         goal_opts = [cur_goal] + goal_opts
 
-    with st.form("ml_edit_profile_form"):
+    with st.form("ml_edit_profile_form", clear_on_submit=False):
         new_name = st.text_input(t("onboard_name_lbl", lang), value=user.get("full_name", ""))
         new_occ = st.selectbox(t("onboard_occ_lbl", lang), options=occ_opts, index=occ_opts.index(cur_occ))
         c1, c2 = st.columns(2)
+        inc_def_str = f"{int(user.get('monthly_income') or 10_000_000):,}".replace(",", "." if lang == "vi" else ",")
+        bud_def_str = f"{max(100_000, int(user.get('monthly_budget') or 8_000_000)):,}".replace(",", "." if lang == "vi" else ",")
         with c1:
-            new_inc = st.number_input(
+            new_inc_raw = st.text_input(
                 t("onboard_inc_lbl", lang),
-                min_value=0,
-                max_value=500_000_000,
-                value=int(user.get("monthly_income") or 10_000_000),
-                step=500_000,
+                value=inc_def_str,
             )
         with c2:
-            new_bud = st.number_input(
+            new_bud_raw = st.text_input(
                 t("onboard_bud_lbl", lang),
-                min_value=100_000,
-                max_value=10_000_000_000,
-                value=max(100_000, int(user.get("monthly_budget") or 8_000_000)),
-                step=500_000,
+                value=bud_def_str,
             )
         new_goal = st.selectbox(t("onboard_goal_lbl", lang), options=goal_opts, index=goal_opts.index(cur_goal))
         cur_banks = [b for b in (user.get("preferred_banks") or []) if b in BANK_CHOICES]
@@ -996,25 +1017,54 @@ def open_profile_dialog(user: dict, lang: str = "vi") -> None:
         )
 
     if saved:
-        updated, err = update_user_profile(
-            user_id=user["id"],
-            full_name=new_name,
-            occupation=new_occ,
-            monthly_income=float(new_inc),
-            monthly_budget=float(new_bud),
-            financial_goal=new_goal,
-            preferred_banks=new_banks,
-            webhook_secret=new_secret,
+        new_inc, inc_err = parse_strict_vnd_input(
+            new_inc_raw,
+            min_val=0.0,
+            max_val=10_000_000_000.0,
+            lang=lang,
+            label_vi="Thu nhập dự kiến",
+            label_en="Monthly income",
         )
-        if err or updated is None:
-            st.error(err)
+        new_bud, bud_err = parse_strict_vnd_input(
+            new_bud_raw,
+            min_val=100_000.0,
+            max_val=10_000_000_000.0,
+            lang=lang,
+            label_vi="Ngân sách chi tiêu mục tiêu",
+            label_en="Monthly budget target",
+        )
+        if len(str(new_name or "").strip()) < 2:
+            st.error(
+                "Họ và tên cần tối thiểu 2 ký tự."
+                if lang == "vi"
+                else "Full name must be at least 2 characters."
+            )
+        elif inc_err or new_inc is None:
+            st.error(inc_err)
+        elif bud_err or new_bud is None:
+            st.error(bud_err)
         else:
-            st.session_state["current_user"] = updated
-            st.session_state["monthly_budget"] = int(updated["monthly_budget"])
-            st.session_state["pending_settings_budget_text"] = f"{int(updated['monthly_budget']):,}".replace(",", ".")
-            st.session_state["show_profile_modal"] = False
-            st.toast("Đã cập nhật hồ sơ cá nhân!" if lang == "vi" else "Profile updated!")
-            st.rerun()
+            updated, err = update_user_profile(
+                user_id=user["id"],
+                full_name=new_name,
+                occupation=new_occ,
+                monthly_income=float(new_inc),
+                monthly_budget=float(new_bud),
+                financial_goal=new_goal,
+                preferred_banks=new_banks,
+                webhook_secret=new_secret,
+            )
+            if err or updated is None:
+                st.error(err)
+            else:
+                st.session_state["current_user"] = updated
+                st.session_state["monthly_budget"] = int(updated["monthly_budget"])
+                st.session_state["pending_settings_budget_text"] = f"{int(updated['monthly_budget']):,}".replace(",", ".")
+                st.session_state.pop("settings_budget_pills", None)
+                st.session_state["av_studio_open"] = False
+                st.session_state["show_profile_modal"] = False
+                st.toast("Đã cập nhật hồ sơ cá nhân!" if lang == "vi" else "Profile updated!")
+                st.rerun()
 
     if is_dev_mode():
         st.divider()
@@ -1030,11 +1080,32 @@ def open_profile_dialog(user: dict, lang: str = "vi") -> None:
                 st.rerun()
 
 
+@st.dialog("Hồ sơ cá nhân", width="large", on_dismiss=_dismiss_profile_modal)
+def _open_profile_dialog_vi(user: dict, lang: str = "vi") -> None:
+    _profile_dialog_body(user, lang)
+
+
+@st.dialog("Personal Profile", width="large", on_dismiss=_dismiss_profile_modal)
+def _open_profile_dialog_en(user: dict, lang: str = "en") -> None:
+    _profile_dialog_body(user, lang)
+
+
+def open_profile_dialog(user: dict, lang: str = "vi") -> None:
+    if str(lang or "vi").strip().lower() == "en":
+        _open_profile_dialog_en(user, lang)
+    else:
+        _open_profile_dialog_vi(user, lang)
+
+
 def _on_sidebar_month_change() -> None:
     chosen = st.session_state.get("sb_month_selector")
     if chosen:
         st.session_state["selected_month"] = chosen
         st.session_state["ov_tx_page"] = 1
+
+
+def _set_active_page(page_key: str) -> None:
+    st.session_state["active_page"] = str(page_key or "overview")
 
 
 def render_sidebar_navigation(
@@ -1051,7 +1122,7 @@ def render_sidebar_navigation(
         st.markdown(
             f"""
             <div class="ml-sb-brand">
-                {capygo_logo_html(100, variant="sidebar_hero", theme_mode=theme_mode)}
+                {capygo_logo_html(60, variant="sidebar_hero", theme_mode=theme_mode)}
                 <div class="ml-sb-brand-title">
                     <span>CapyGo</span>
                 </div>
@@ -1069,9 +1140,15 @@ def render_sidebar_navigation(
         ]
         for key, label, ic in nav_defs:
             btn_type = "primary" if active_page == key else "tertiary"
-            if st.button(label, icon=ic, key=f"sb_nav_{key}", type=btn_type, width="stretch"):
-                st.session_state["active_page"] = key
-                st.rerun()
+            st.button(
+                label,
+                icon=ic,
+                key=f"sb_nav_{key}",
+                type=btn_type,
+                on_click=_set_active_page,
+                args=(key,),
+                width="stretch",
+            )
 
         st.markdown("<hr/>", unsafe_allow_html=True)
 
@@ -1093,13 +1170,12 @@ def render_sidebar_navigation(
             on_change=_on_sidebar_month_change,
         )
 
-        st.markdown("<div style='height:18px;'></div>", unsafe_allow_html=True)
-
         display_name = user.get("full_name") or user.get("email") or "Người dùng"
-        role_lbl = user.get("occupation") or ("Cá nhân" if lang == "vi" else "Personal")
+        raw_occ = str(user.get("occupation") or "").strip()
+        role_lbl = localize_profile_field(raw_occ, lang) if raw_occ else ("Cá nhân" if lang == "vi" else "Personal")
         sb_avatar_html = render_user_avatar_html(
             user,
-            size=38,
+            size=34,
             border_css="1.5px solid rgba(255, 255, 255, 0.65)",
         )
         st.markdown(
@@ -1115,8 +1191,14 @@ def render_sidebar_navigation(
             unsafe_allow_html=True,
         )
 
+        acc_pop_ver = int(st.session_state.get("_sb_acc_pop_ver", 0))
         # Social-style Account Menu Popover (Profile & Avatar / Settings & Devices / Switch Account / Logout / Logout All)
-        with st.popover(t("acc_menu_btn", lang), icon=":material/account_circle:", width="stretch"):
+        with st.popover(
+            t("acc_menu_btn", lang),
+            icon=":material/account_circle:",
+            width="stretch",
+            key=f"sb_acc_pop_{acc_pop_ver}",
+        ):
             pop_av = render_user_avatar_html(user, size=40, border_css=f"1.5px solid {p['primary_border']}")
             st.markdown(
                 f"""
@@ -1142,6 +1224,7 @@ def render_sidebar_navigation(
                 width="stretch",
             ):
                 _close_all_dialogs()
+                st.session_state["_sb_acc_pop_ver"] = acc_pop_ver + 1
                 st.session_state["av_studio_open"] = True
                 st.session_state["show_profile_modal"] = True
                 st.rerun()
@@ -1151,6 +1234,7 @@ def render_sidebar_navigation(
                 key="sb_acc_menu_settings",
                 width="stretch",
             ):
+                st.session_state["_sb_acc_pop_ver"] = acc_pop_ver + 1
                 st.session_state["active_page"] = "settings"
                 st.rerun()
             if st.button(
@@ -1159,6 +1243,7 @@ def render_sidebar_navigation(
                 key="sb_acc_menu_switch",
                 width="stretch",
             ):
+                st.session_state["_sb_acc_pop_ver"] = acc_pop_ver + 1
                 _sign_out_user(all_devices=False, keep_recent=True)
                 st.rerun()
             st.markdown(
@@ -1172,6 +1257,7 @@ def render_sidebar_navigation(
                 width="stretch",
             ):
                 _close_all_dialogs()
+                st.session_state["_sb_acc_pop_ver"] = acc_pop_ver + 1
                 st.session_state["show_logout_confirm_modal"] = True
                 st.rerun()
             if st.button(
@@ -1180,6 +1266,7 @@ def render_sidebar_navigation(
                 key="sb_acc_menu_logout_all",
                 width="stretch",
             ):
+                st.session_state["_sb_acc_pop_ver"] = acc_pop_ver + 1
                 _sign_out_user(all_devices=True, keep_recent=True)
                 st.toast(t("auth_logged_out_all_toast", lang), icon=":material/check_circle:")
                 st.rerun()
@@ -1240,6 +1327,7 @@ def render_sidebar_navigation(
                 width="stretch",
             ):
                 _close_all_dialogs()
+                st.session_state["av_studio_open"] = False
                 st.session_state["show_profile_modal"] = True
                 st.rerun()
         with u_c2:
@@ -1371,7 +1459,7 @@ def render_top_header(
         last_checked_at = str(email_cfg.get("last_checked_at", "")).strip() if email_cfg else ""
 
         c_title, c_sync, c_refresh, c_quick = st.columns(
-            [3.8, 1.85, 0.42, 1.18], gap="small", vertical_alignment="center"
+            [2.15, 2.05, 0.44, 1.78], gap="small", vertical_alignment="center"
         )
         with c_title:
             st.markdown(
@@ -1382,14 +1470,14 @@ def render_top_header(
         with c_sync:
             if not email_connected:
                 st.markdown('<span class="ml-sync-neutral-marker"></span>', unsafe_allow_html=True)
-                if st.button(
+                st.button(
                     t("sync_not_connected", lang),
                     key="topbar_sync_connect_btn",
                     help=t("sync_not_connected_help", lang),
+                    on_click=open_quick_capture_modal,
+                    args=("bank",),
                     width="stretch",
-                ):
-                    open_quick_capture_modal("bank")
-                    st.rerun()
+                )
             elif last_error or not webhook_ok or not last_checked_at:
                 st.markdown('<span class="ml-sync-warn-marker"></span>', unsafe_allow_html=True)
                 if st.button(
@@ -1442,15 +1530,15 @@ def render_top_header(
 
         with c_quick:
             st.markdown('<span class="ml-quick-cta-marker"></span>', unsafe_allow_html=True)
-            if st.button(
+            st.button(
                 t("quick_capture_cta", lang),
                 icon=":material/bolt:",
                 type="primary",
                 key="topbar_quick_capture_btn",
+                on_click=open_quick_capture_modal,
+                args=("quick",),
                 width="stretch",
-            ):
-                open_quick_capture_modal("quick")
-                st.rerun()
+            )
 
 
 def render_google_signin_screen(theme_mode: str, lang: str) -> None:
@@ -1484,14 +1572,38 @@ def render_google_signin_screen(theme_mode: str, lang: str) -> None:
             border: 1px solid {p['border']};
             margin-bottom: 6px;
         }}
+        div[data-testid="stElementContainer"]:has(.cg-signin-grid-marker) {{
+            display: none !important;
+            margin: 0 !important;
+            height: 0 !important;
+        }}
+        div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .cg-signin-grid-marker) {{
+            max-width: 1140px !important;
+            margin-left: auto !important;
+            margin-right: auto !important;
+            width: 100% !important;
+        }}
+        @media (min-width: 961px) {{
+            div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .cg-signin-grid-marker) > div[data-testid="stLayoutWrapper"] > div[data-testid="stHorizontalBlock"],
+            div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .cg-signin-grid-marker) > div[data-testid="stHorizontalBlock"] {{
+                flex-wrap: nowrap !important;
+                align-items: flex-start !important;
+            }}
+            div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .cg-signin-grid-marker) > div[data-testid="stLayoutWrapper"] > div[data-testid="stHorizontalBlock"] > div[data-testid="stColumn"],
+            div[data-testid="stVerticalBlock"]:has(> div[data-testid="stElementContainer"] .cg-signin-grid-marker) > div[data-testid="stHorizontalBlock"] > div[data-testid="stColumn"] {{
+                min-width: 0 !important;
+            }}
+        }}
         </style>
-        <div style='height:20px;'></div>
+        <div style='height:18px;'></div>
         """,
         unsafe_allow_html=True,
     )
 
     recent_accounts = resolve_recent_device_accounts(read_recent_accounts_cookie())
-    _, col_hero, col_card, _ = st.columns([0.05, 1.08, 0.98, 0.05], gap="large", vertical_alignment="top")
+    with st.container():
+        st.markdown('<span class="cg-signin-grid-marker"></span>', unsafe_allow_html=True)
+        col_hero, col_card = st.columns([1.08, 0.98], gap="large", vertical_alignment="top")
 
     with col_hero:
         hero_badge = (
@@ -1559,6 +1671,7 @@ def render_google_signin_screen(theme_mode: str, lang: str) -> None:
                     pill_txt = t("auth_recent_ready", lang) if acc["has_valid_session"] else t("auth_recent_reauth", lang)
 
                     rc_info, rc_act, rc_rm = st.columns([2.25, 1.15, 0.36], gap="small", vertical_alignment="center")
+                    safe_card_masked = html.escape(str(acc["masked_email"]).replace("@", "@\u200b"))
                     with rc_info:
                         st.markdown(
                             f"""
@@ -1569,7 +1682,7 @@ def render_google_signin_screen(theme_mode: str, lang: str) -> None:
                                         {html.escape(acc['full_name'])}
                                     </div>
                                     <div style="font-size:0.75rem;color:{p['muted']};display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-                                        <span>{html.escape(acc['masked_email'])}</span>
+                                        <span>{safe_card_masked}</span>
                                         <span class="ml-pill {pill_cls}" style="font-size:0.66rem;padding:1px 7px;">{html.escape(pill_txt)}</span>
                                     </div>
                                 </div>
@@ -1651,9 +1764,10 @@ def render_google_signin_screen(theme_mode: str, lang: str) -> None:
                                 value=True,
                                 key=f"recent_reauth_rem_{aid}",
                             )
+                            safe_masked = str(acc["masked_email"]).replace("@", "@\u200b")
                             if acc["auth_provider"] == "password":
                                 pw_verify = st.text_input(
-                                    t("auth_reauth_pw_lbl", lang).format(email=acc["masked_email"]),
+                                    t("auth_reauth_pw_lbl", lang).format(email=safe_masked),
                                     type="password",
                                     placeholder="••••••••",
                                 )
@@ -1661,7 +1775,7 @@ def render_google_signin_screen(theme_mode: str, lang: str) -> None:
                             else:
                                 pw_verify = ""
                                 em_verify = st.text_input(
-                                    t("auth_reauth_email_lbl", lang).format(masked=acc["masked_email"]),
+                                    t("auth_reauth_email_lbl", lang).format(masked=safe_masked),
                                     placeholder=t("google_email_ph", lang),
                                 )
                             ra_c1, ra_c2 = st.columns(2, gap="small")
@@ -1681,7 +1795,7 @@ def render_google_signin_screen(theme_mode: str, lang: str) -> None:
                             st.rerun()
                         if sub_ra:
                             if acc["auth_provider"] == "password":
-                                u_ok, u_err = authenticate_user(acc["email"], pw_verify)
+                                u_ok, u_err = authenticate_user(acc["email"], pw_verify, lang=lang)
                             else:
                                 typed_em = str(em_verify or "").strip().lower()
                                 if typed_em != str(acc["email"]).strip().lower():
@@ -1691,7 +1805,7 @@ def render_google_signin_screen(theme_mode: str, lang: str) -> None:
                                         else "Entered email does not match the selected account."
                                     )
                                 else:
-                                    u_ok, u_err = sign_in_with_google_profile(typed_em)
+                                    u_ok, u_err = sign_in_with_google_profile(typed_em, lang=lang)
                             if u_err or u_ok is None:
                                 st.error(u_err)
                             else:
@@ -1762,15 +1876,18 @@ def render_google_signin_screen(theme_mode: str, lang: str) -> None:
                         unsafe_allow_html=True,
                     )
 
-                with st.form("ml_email_login_form"):
+                email_ph = "ban@gmail.com" if lang == "vi" else "you@gmail.com"
+                with st.form(f"ml_email_login_form_{lang}"):
                     em_in = st.text_input(
                         t("email_label", lang),
-                        placeholder="ban@gmail.com",
+                        placeholder=email_ph,
+                        key=f"auth_login_em_{lang}",
                     )
                     pw_in = st.text_input(
                         t("password_label", lang),
                         type="password",
                         placeholder="••••••••",
+                        key=f"auth_login_pw_{lang}",
                     )
                     sub_in = st.form_submit_button(
                         t("login_btn", lang),
@@ -1779,7 +1896,7 @@ def render_google_signin_screen(theme_mode: str, lang: str) -> None:
                         width="stretch",
                     )
                 if sub_in:
-                    u, err = authenticate_user(em_in, pw_in)
+                    u, err = authenticate_user(em_in, pw_in, lang=lang)
                     if err or u is None:
                         st.error(err)
                     else:
@@ -1796,10 +1913,11 @@ def render_google_signin_screen(theme_mode: str, lang: str) -> None:
                     f'<div class="cg-auth-divider">{html.escape(t("auth_or_google_local", lang))}</div>',
                     unsafe_allow_html=True,
                 )
-                with st.form("ml_google_quick_signin"):
+                with st.form(f"ml_google_quick_signin_{lang}"):
                     g_email = st.text_input(
                         t("google_email_label", lang),
                         placeholder=t("google_email_ph", lang),
+                        key=f"auth_google_em_{lang}",
                     )
                     g_sub = st.form_submit_button(
                         t("google_signin_btn", lang),
@@ -1808,7 +1926,7 @@ def render_google_signin_screen(theme_mode: str, lang: str) -> None:
                         width="stretch",
                     )
                 if g_sub:
-                    user, err = sign_in_with_google_profile(g_email)
+                    user, err = sign_in_with_google_profile(g_email, lang=lang)
                     if err or user is None:
                         st.error(err)
                     else:
@@ -1828,24 +1946,28 @@ def render_google_signin_screen(theme_mode: str, lang: str) -> None:
                         st.rerun()
 
             with t_up:
-                with st.form("ml_email_reg_form"):
+                with st.form(f"ml_email_reg_form_{lang}"):
                     fn_up = st.text_input(
                         t("fullname_label", lang),
                         placeholder=t("onboard_name_ph", lang),
+                        key=f"auth_reg_fn_{lang}",
                     )
                     em_up = st.text_input(
                         t("email_label", lang),
-                        placeholder="ban@gmail.com",
+                        placeholder="ban@gmail.com" if lang == "vi" else "you@gmail.com",
+                        key=f"auth_reg_em_{lang}",
                     )
                     pw_up = st.text_input(
                         t("password_label", lang),
                         type="password",
                         placeholder="Tối thiểu 6 ký tự" if lang == "vi" else "Min 6 characters",
+                        key=f"auth_reg_pw_{lang}",
                     )
                     pw_up2 = st.text_input(
                         t("auth_pw_confirm_lbl", lang),
                         type="password",
                         placeholder="••••••••",
+                        key=f"auth_reg_pw2_{lang}",
                     )
                     sub_up = st.form_submit_button(
                         t("register_btn", lang),
@@ -1854,10 +1976,26 @@ def render_google_signin_screen(theme_mode: str, lang: str) -> None:
                         width="stretch",
                     )
                 if sub_up:
-                    if str(pw_up or "") != str(pw_up2 or ""):
+                    fn_clean = str(fn_up or "").strip()
+                    em_clean = str(em_up or "").strip()
+                    pw1_str = str(pw_up or "")
+                    pw2_str = str(pw_up2 or "")
+                    if not fn_clean or not em_clean or not pw1_str or not pw2_str:
+                        st.error(
+                            "Vui lòng nhập đầy đủ Họ và tên, Email, Mật khẩu và Nhập lại mật khẩu."
+                            if lang == "vi"
+                            else "Please fill in all required fields (Full Name, Email, Password, and Confirm Password)."
+                        )
+                    elif len(fn_clean) < 2:
+                        st.error(
+                            "Họ và tên cần tối thiểu 2 ký tự."
+                            if lang == "vi"
+                            else "Full name must be at least 2 characters."
+                        )
+                    elif pw1_str != pw2_str:
                         st.error(t("auth_pw_mismatch", lang))
                     else:
-                        u, err = register_user(fn_up, em_up, pw_up, seed_sample_data=False)
+                        u, err = register_user(fn_clean, em_clean, pw1_str, seed_sample_data=False, lang=lang)
                         if err or u is None:
                             st.error(err)
                         else:
@@ -1909,7 +2047,7 @@ def render_onboarding_screen(user: dict, theme_mode: str, lang: str) -> None:
             occ_opts = OCCUPATION_OPTIONS.get(lang, OCCUPATION_OPTIONS["vi"])
             goal_opts = GOAL_OPTIONS.get(lang, GOAL_OPTIONS["vi"])
 
-            with st.form("ml_onboarding_form"):
+            with st.form("ml_onboarding_form", clear_on_submit=False):
                 full_name = st.text_input(
                     t("onboard_name_lbl", lang),
                     value=user.get("full_name", ""),
@@ -1919,20 +2057,14 @@ def render_onboarding_screen(user: dict, theme_mode: str, lang: str) -> None:
 
                 c1, c2 = st.columns(2)
                 with c1:
-                    monthly_income = st.number_input(
+                    monthly_income_raw = st.text_input(
                         t("onboard_inc_lbl", lang),
-                        min_value=0,
-                        max_value=500_000_000,
-                        value=10_000_000,
-                        step=500_000,
+                        value="10.000.000" if lang == "vi" else "10,000,000",
                     )
                 with c2:
-                    monthly_budget = st.number_input(
+                    monthly_budget_raw = st.text_input(
                         t("onboard_bud_lbl", lang),
-                        min_value=500_000,
-                        max_value=300_000_000,
-                        value=8_000_000,
-                        step=500_000,
+                        value="8.000.000" if lang == "vi" else "8,000,000",
                     )
 
                 financial_goal = st.selectbox(t("onboard_goal_lbl", lang), options=goal_opts, index=0)
@@ -1955,26 +2087,53 @@ def render_onboarding_screen(user: dict, theme_mode: str, lang: str) -> None:
                 )
 
             if confirm_btn:
-                updated, err = complete_user_onboarding(
-                    user_id=user["id"],
-                    full_name=full_name,
-                    occupation=occupation,
-                    monthly_income=float(monthly_income),
-                    monthly_budget=float(monthly_budget),
-                    financial_goal=financial_goal,
-                    preferred_banks=preferred_banks,
-                    seed_sample_data=False,
+                monthly_income, inc_err = parse_strict_vnd_input(
+                    monthly_income_raw,
+                    min_val=0.0,
+                    max_val=500_000_000.0,
+                    lang=lang,
+                    label_vi="Thu nhập dự kiến",
+                    label_en="Expected monthly income",
                 )
-                if err or updated is None:
-                    st.error(err)
-                else:
-                    _reset_session_for_user(updated, lang)
-                    st.toast(
-                        f"Xin chào {updated['full_name']}! Không gian CapyGo của bạn đã sẵn sàng."
+                monthly_budget, bud_err = parse_strict_vnd_input(
+                    monthly_budget_raw,
+                    min_val=500_000.0,
+                    max_val=300_000_000.0,
+                    lang=lang,
+                    label_vi="Ngân sách chi tiêu mục tiêu",
+                    label_en="Monthly spending budget target",
+                )
+                if len(str(full_name or "").strip()) < 2:
+                    st.error(
+                        "Vui lòng nhập Họ và tên đầy đủ (tối thiểu 2 ký tự)."
                         if lang == "vi"
-                        else f"Welcome {updated['full_name']}! Your CapyGo workspace is ready."
+                        else "Please enter your full name (at least 2 characters)."
                     )
-                    st.rerun()
+                elif inc_err or monthly_income is None:
+                    st.error(inc_err)
+                elif bud_err or monthly_budget is None:
+                    st.error(bud_err)
+                else:
+                    updated, err = complete_user_onboarding(
+                        user_id=user["id"],
+                        full_name=full_name,
+                        occupation=occupation,
+                        monthly_income=float(monthly_income),
+                        monthly_budget=float(monthly_budget),
+                        financial_goal=financial_goal,
+                        preferred_banks=preferred_banks,
+                        seed_sample_data=False,
+                    )
+                    if err or updated is None:
+                        st.error(err)
+                    else:
+                        _reset_session_for_user(updated, lang)
+                        st.toast(
+                            f"Xin chào {updated['full_name']}! Không gian CapyGo của bạn đã sẵn sàng."
+                            if lang == "vi"
+                            else f"Welcome {updated['full_name']}! Your CapyGo workspace is ready."
+                        )
+                        st.rerun()
 
 
 # ---------------------------------------------------------------------------
@@ -2006,6 +2165,11 @@ def _render_quick_text_tab(user: dict, api_key: str, theme_mode: str, lang: str)
                 if lang == "vi"
                 else "Please enter a transaction first (e.g. `lunch pho 50k`)."
             )
+            return
+
+        bounds_err = validate_quick_text_bounds(raw_quick, lang=lang)
+        if bounds_err:
+            st.error(bounds_err)
             return
 
         with st.spinner("Đang phân tích ngữ cảnh giao dịch..." if lang == "vi" else "Parsing transactions..."):
@@ -2301,7 +2465,7 @@ def _render_bank_sync_tab(user: dict, monthly_budget: int, api_key: str, theme_m
         em_addr = st.text_input(
             "Email nhận biến động số dư" if lang == "vi" else "Bank Alert Email",
             value=(email_cfg["email_address"] if email_cfg and email_cfg.get("email_address") else user["email"]),
-            placeholder="tenban@gmail.com",
+            placeholder="tenban@gmail.com" if lang == "vi" else "you@gmail.com",
         )
         em_pw = st.text_input(
             "Mật khẩu ứng dụng (16 ký tự)" if lang == "vi" else "Email App Password (16 chars)",
@@ -2333,6 +2497,7 @@ def _render_bank_sync_tab(user: dict, monthly_budget: int, api_key: str, theme_m
                 raw_app_password=em_pw,
                 imap_host=em_host,
                 enabled=em_enable,
+                lang=lang,
             )
         if ok_em:
             with st.spinner("Đang quét 7 ngày gần nhất để xem trước..." if lang == "vi" else "Scanning last 7 days..."):
@@ -2396,13 +2561,19 @@ def _render_bank_sync_tab(user: dict, monthly_budget: int, api_key: str, theme_m
         for ev in recent_ev:
             signed_ev = float(ev["amount"]) if ev["tx_type"] == "income" else -float(ev["amount"])
             ts_short = str(ev["received_at"])[11:16]
+            raw_sum = str(ev.get("summary") or "")
+            if " → " in raw_sum:
+                lhs, rhs = raw_sum.rsplit(" → ", 1)
+                disp_sum = f"{lhs} → {cat_label(rhs.strip(), lang)}"
+            else:
+                disp_sum = raw_sum
             st.markdown(
                 f'<div style="padding:7px 9px;border-radius:9px;border:1px solid {p["border"]};background:{p["surface_alt"]};margin-bottom:6px;font-size:0.75rem;">'
                 f'<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">'
                 f'<span style="font-weight:700;color:{p["primary"]};">{html.escape(ev["provider"])}</span>'
                 f'<span class="ml-num" style="font-weight:700;color:{p["success"] if ev["tx_type"]=="income" else p["danger"]};">{html.escape(format_vnd(signed_ev, show_sign=True))}</span>'
                 f'</div>'
-                f'<div style="color:{p["muted"]};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px;">{ts_short} · {html.escape(ev["summary"])}</div>'
+                f'<div style="color:{p["muted"]};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px;">{ts_short} · {html.escape(disp_sum)}</div>'
                 f'</div>',
                 unsafe_allow_html=True,
             )
@@ -2472,6 +2643,7 @@ def _render_bank_sync_tab(user: dict, monthly_budget: int, api_key: str, theme_m
                     raw_alert,
                     monthly_budget=float(monthly_budget),
                     api_key=api_key,
+                    lang=lang,
                 )
                 if parsed_bank is None:
                     st.error("Không tìm thấy số tiền trong thông báo chuyển khoản." if lang == "vi" else "Could not detect an amount.")
@@ -2481,10 +2653,17 @@ def _render_bank_sync_tab(user: dict, monthly_budget: int, api_key: str, theme_m
         pending_bank = st.session_state.get("pending_bank")
         if pending_bank:
             signed_pb = float(pending_bank["amount"]) if pending_bank["type"] == "income" else -float(pending_bank["amount"])
+            safe_ai_note = re.sub(
+                r"\*\*(.+?)\*\*",
+                r"<strong>\1</strong>",
+                html.escape(str(pending_bank.get("ai_note") or "")),
+            )
+            cat_hdr = "Danh mục:" if lang == "vi" else "Category:"
+            memo_hdr = "Nội dung chuyển khoản:" if lang == "vi" else "Transfer memo:"
             st.markdown(
                 f'<div class="ml-ai-banner" style="margin:8px 0;padding:10px 12px;">'
                 f'<div class="ml-ai-banner-title">{icon_svg("sparkles", color=p["primary"], size=14)} {html.escape(pending_bank["bank_name"])} · {html.escape(format_vnd(signed_pb, show_sign=True))}</div>'
-                f'<div class="ml-ai-banner-body" style="font-size:0.79rem;"><strong>Danh mục:</strong> {html.escape(cat_label(pending_bank["category"], lang))}<br/><strong>Nội dung chuyển khoản:</strong> {html.escape(pending_bank["transfer_memo"])}<br/>{pending_bank["ai_note"]}</div>'
+                f'<div class="ml-ai-banner-body" style="font-size:0.79rem;"><strong>{cat_hdr}</strong> {html.escape(cat_label(pending_bank["category"], lang))}<br/><strong>{memo_hdr}</strong> {html.escape(pending_bank["transfer_memo"])}<br/>{safe_ai_note}</div>'
                 f'</div>',
                 unsafe_allow_html=True,
             )
@@ -2511,13 +2690,7 @@ def _render_bank_sync_tab(user: dict, monthly_budget: int, api_key: str, theme_m
                 st.rerun()
 
 
-@st.dialog(
-    "Ghi nhanh giao dịch",
-    width="large",
-    icon=":material/bolt:",
-    on_dismiss=_dismiss_quick_capture_modal,
-)
-def render_quick_capture_dialog(
+def _quick_capture_dialog_body(
     user: dict,
     monthly_budget: int,
     theme_mode: str,
@@ -2563,3 +2736,45 @@ def render_quick_capture_dialog(
         )
     else:
         _render_quick_text_tab(user=user, api_key=api_key, theme_mode=theme_mode, lang=lang)
+
+
+@st.dialog(
+    "Ghi nhanh giao dịch",
+    width="large",
+    icon=":material/bolt:",
+    on_dismiss=_dismiss_quick_capture_modal,
+)
+def _render_quick_capture_dialog_vi(
+    user: dict,
+    monthly_budget: int,
+    theme_mode: str,
+    lang: str,
+) -> None:
+    _quick_capture_dialog_body(user, monthly_budget, theme_mode, lang)
+
+
+@st.dialog(
+    "Quick Transaction Log",
+    width="large",
+    icon=":material/bolt:",
+    on_dismiss=_dismiss_quick_capture_modal,
+)
+def _render_quick_capture_dialog_en(
+    user: dict,
+    monthly_budget: int,
+    theme_mode: str,
+    lang: str,
+) -> None:
+    _quick_capture_dialog_body(user, monthly_budget, theme_mode, lang)
+
+
+def render_quick_capture_dialog(
+    user: dict,
+    monthly_budget: int,
+    theme_mode: str,
+    lang: str,
+) -> None:
+    if str(lang or "vi").strip().lower() == "en":
+        _render_quick_capture_dialog_en(user, monthly_budget, theme_mode, lang)
+    else:
+        _render_quick_capture_dialog_vi(user, monthly_budget, theme_mode, lang)

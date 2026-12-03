@@ -380,18 +380,29 @@ def save_and_test_email_config(
     imap_port: int = 993,
     enabled: bool = True,
     db_path: Path = DEFAULT_DB_PATH,
+    *,
+    lang: str = "vi",
 ) -> tuple[bool, str]:
     """Verify IMAP credentials live and save encrypted Email Bank Sync settings in SQLite."""
+    is_en = str(lang or "vi").strip().lower() == "en"
     addr = str(email_address or "").strip().lower()
     if not addr or "@" not in addr:
-        return False, "Vui lòng nhập địa chỉ Email hợp lệ."
+        return False, (
+            "Please enter a valid Email address."
+            if is_en
+            else "Vui lòng nhập địa chỉ Email hợp lệ."
+        )
 
     existing = get_email_sync_config(user_id, db_path=db_path)
     clean_pw = str(raw_app_password or "").replace(" ", "").strip()
     if not clean_pw and existing and existing.get("app_password_enc"):
         clean_pw = decrypt_app_password(existing["app_password_enc"])
     if not clean_pw:
-        return False, "Vui lòng nhập Mật khẩu ứng dụng (App Password 16 ký tự của Gmail/Email)."
+        return False, (
+            "Please enter your 16-character Email App Password."
+            if is_en
+            else "Vui lòng nhập Mật khẩu ứng dụng (App Password 16 ký tự của Gmail/Email)."
+        )
 
     # Live IMAP SSL login test
     try:
@@ -399,9 +410,17 @@ def save_and_test_email_config(
             mail.login(addr, clean_pw)
             mail.select("INBOX", readonly=True)
     except imaplib.IMAP4.error as exc:
-        return False, f"Đăng nhập IMAP thất bại (kiểm tra lại Email & App Password 16 ký tự): {exc}"
+        return False, (
+            f"IMAP login failed (please check your Email & 16-char App Password): {exc}"
+            if is_en
+            else f"Đăng nhập IMAP thất bại (kiểm tra lại Email & App Password 16 ký tự): {exc}"
+        )
     except Exception as exc:
-        return False, f"Không thể kết nối máy chủ IMAP ({imap_host}): {exc}"
+        return False, (
+            f"Could not connect to IMAP server ({imap_host}): {exc}"
+            if is_en
+            else f"Không thể kết nối máy chủ IMAP ({imap_host}): {exc}"
+        )
 
     enc_pw = encrypt_app_password(clean_pw) if raw_app_password.strip() else (existing["app_password_enc"] if existing else encrypt_app_password(clean_pw))
     save_email_sync_config(
@@ -415,11 +434,15 @@ def save_and_test_email_config(
     )
     update_email_sync_status(
         user_id=user_id,
-        last_status="Đã kết nối IMAP thành công",
+        last_status="Connected via IMAP" if is_en else "Đã kết nối IMAP thành công",
         last_error="",
         db_path=db_path,
     )
-    return True, "Kết nối Email ngân hàng thành công! Hệ thống sẽ tự động quét email biến động số dư mới ngay lập tức."
+    return True, (
+        "Bank email connected! Scanning recent balance alerts now."
+        if is_en
+        else "Kết nối Email ngân hàng thành công! Hệ thống sẽ tự động quét email biến động số dư mới ngay lập tức."
+    )
 
 
 def scan_user_bank_emails_now(

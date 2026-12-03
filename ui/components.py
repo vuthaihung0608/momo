@@ -62,8 +62,8 @@ def render_budget_progress_card(
     pct = (spent / budget * 100.0) if budget > 0 else 0.0
     clamped = min(pct, 100.0)
     remaining = budget - spent
-    rem_fmt = format_vnd(abs(remaining), compact=(abs(remaining) >= 10_000_000))
-    bud_fmt = format_vnd(budget, compact=(budget >= 10_000_000))
+    rem_fmt = format_vnd(abs(remaining), compact=(abs(remaining) >= 10_000_000), lang=lang)
+    bud_fmt = format_vnd(budget, compact=(budget >= 10_000_000), lang=lang)
 
     if pct >= 100:
         bar_color = p["danger"]
@@ -207,12 +207,19 @@ def build_printable_report_html(
   <div class="box"><div class="lbl">{html.escape(t('kpi_balance', lang))}</div><div class="val">{html.escape(format_vnd(metrics['cumulative_balance']))}</div></div>
   <div class="box"><div class="lbl">{html.escape(t('kpi_eom', lang))}</div><div class="val">{html.escape(format_vnd(forecast['eom_scenario_balance']))}</div></div>
 </div>
-<h3>Phân bổ chi tiêu theo danh mục</h3>
-<table><thead><tr><th>Danh mục</th><th>Số giao dịch</th><th style="text-align:right">Tổng chi</th><th style="text-align:right">Tỷ trọng</th></tr></thead>
+<h3>{'Phân bổ chi tiêu theo danh mục' if lang == 'vi' else 'Spending Breakdown by Category'}</h3>
+<table><thead><tr><th>{'Danh mục' if lang == 'vi' else 'Category'}</th><th>{'Số giao dịch' if lang == 'vi' else 'Transactions'}</th><th style="text-align:right">{'Tổng chi' if lang == 'vi' else 'Total Spend'}</th><th style="text-align:right">{'Tỷ trọng' if lang == 'vi' else 'Share'}</th></tr></thead>
 <tbody>{rows_html}</tbody></table>
-<p style="margin-top:20px;font-size:13px;color:#475569">Ngân sách mục tiêu: <b>{html.escape(format_vnd(monthly_budget))}</b>{dev_suffix}</p>
+<p style="margin-top:20px;font-size:13px;color:#475569">{'Ngân sách mục tiêu' if lang == 'vi' else 'Monthly Budget Target'}: <b>{html.escape(format_vnd(monthly_budget))}</b>{dev_suffix}</p>
 </body></html>"""
     return doc.encode("utf-8")
+
+
+def _clear_floating_help_messages(lang: str = "vi") -> None:
+    st.session_state["help_messages"] = [
+        {"role": "assistant", "content": t("help_welcome", lang)}
+    ]
+    st.session_state["fab_help_in_ver"] = int(st.session_state.get("fab_help_in_ver", 0)) + 1
 
 
 def render_floating_help_chat(lang: str = "vi", api_key: str = "", active_page: str = "") -> None:
@@ -226,11 +233,27 @@ def render_floating_help_chat(lang: str = "vi", api_key: str = "", active_page: 
             {"role": "assistant", "content": t("help_welcome", lang)}
         ]
 
-    with st.container():
+    help_in_ver = int(st.session_state.get("fab_help_in_ver", 0))
+    with st.container(key="cg_fab_dock"):
         st.markdown('<div class="ml-fab-marker"></div>', unsafe_allow_html=True)
-        with st.popover("", icon=":material/support_agent:", help=t("help_title", lang)):
-            st.markdown(f"**{t('help_title', lang)}**")
-            st.caption(t("help_sub", lang))
+        with st.popover("", icon=":material/support_agent:", key="cg_fab_popover"):
+            hdr_c1, hdr_c2 = st.columns([2.55, 1.15], vertical_alignment="center")
+            with hdr_c1:
+                st.markdown(
+                    f"<div style='font-size:0.94rem;font-weight:700;margin-bottom:1px;'>{html.escape(t('help_title', lang))}</div>"
+                    f"<div style='font-size:0.74rem;opacity:0.78;line-height:1.3;'>{html.escape(t('help_sub', lang))}</div>",
+                    unsafe_allow_html=True,
+                )
+            with hdr_c2:
+                st.button(
+                    t("help_clear_btn", lang),
+                    icon=":material/restart_alt:",
+                    key="fab_clear_btn",
+                    type="secondary",
+                    on_click=_clear_floating_help_messages,
+                    args=(lang,),
+                    width="stretch",
+                )
 
             quick_help = (
                 [
@@ -250,30 +273,36 @@ def render_floating_help_chat(lang: str = "vi", api_key: str = "", active_page: 
                 if st.button(qh, key=f"fab_q_{idx}", width="stretch"):
                     chosen_help = qh
 
-            st.divider()
-            chat_box = st.container(height=240, border=False)
+            chat_box = st.container(height=188, border=True, key="cg_fab_msg_scroll")
             with chat_box:
                 for msg in st.session_state["help_messages"][-8:]:
                     av = ":material/smart_toy:" if msg["role"] == "assistant" else ":material/person:"
                     with st.chat_message(msg["role"], avatar=av):
                         st.markdown(msg["content"])
 
-            with st.form("fab_help_form", clear_on_submit=True):
-                c_in, c_btn = st.columns([3.2, 1.0])
+            with st.form("fab_help_form", clear_on_submit=False, border=False):
+                c_in, c_btn = st.columns([2.95, 1.05], gap="small")
                 with c_in:
                     typed_q = st.text_input(
                         "help_q",
                         placeholder=t("help_input_ph", lang),
                         label_visibility="collapsed",
+                        key=f"fab_help_input_{help_in_ver}",
                     )
                 with c_btn:
-                    submitted = st.form_submit_button(t("help_send", lang), width="stretch")
+                    submitted = st.form_submit_button(
+                        t("help_send", lang),
+                        type="primary",
+                        width="stretch",
+                    )
 
-            final_q = chosen_help or (typed_q.strip() if submitted and typed_q.strip() else None)
+            clean_typed = str(typed_q or "").strip() if submitted else ""
+            final_q = chosen_help or (clean_typed if clean_typed else None)
             if final_q:
                 prev_hist = list(st.session_state["help_messages"])
                 st.session_state["help_messages"].append({"role": "user", "content": final_q})
                 prov = str(st.session_state.get("ai_provider", "auto"))
                 reply = answer_help_question(final_q, lang=lang, api_key=api_key, history=prev_hist, provider=prov)
                 st.session_state["help_messages"].append({"role": "assistant", "content": reply})
+                st.session_state["fab_help_in_ver"] = help_in_ver + 1
                 st.rerun()
